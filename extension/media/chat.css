@@ -41,9 +41,9 @@
   --muse-diff-del-bg: var(--vscode-diffEditor-removedLineBackground, rgba(207, 45, 86, 0.14));
   --muse-diff-del-fg: var(--vscode-gitDecoration-deletedResourceForeground, #ffa198);
 
-  /* Typography — CSP-safe CursorGothic / Inter sans + JetBrains Mono code */
-  --muse-font-sans: "CursorGothic", "Inter", var(--vscode-font-family), system-ui, "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --muse-font-mono: "JetBrains Mono", "Fira Code", var(--vscode-editor-font-family), monospace;
+  /* Typography — prioritize VS Code user settings first */
+  --muse-font-sans: var(--vscode-font-family, "Inter", system-ui, "Helvetica Neue", Helvetica, Arial, sans-serif);
+  --muse-font-mono: var(--vscode-editor-font-family, "JetBrains Mono", "Fira Code", monospace);
 
   /* Spacing (Cursor 4px base unit) & Radii */
   --sp-1: 4px;
@@ -99,7 +99,7 @@ body {
   background: var(--muse-bg);
   color: var(--muse-fg);
   font-family: var(--muse-font-sans);
-  font-size: 13px;
+  font-size: var(--vscode-font-size, 13px);
   line-height: 1.5;
   caret-color: var(--muse-accent);
   display: flex;
@@ -543,19 +543,21 @@ body[data-mode="chat"] .code-apply-btn {
   color: var(--muse-fg);
 }
 
-.diff-add {
+.diff-add,
+.diff-del,
+.diff-ctx {
   display: block;
-  background: var(--muse-diff-add-bg);
-  color: var(--muse-diff-add-fg);
+  min-width: max-content;
   margin: 0 -12px;
   padding: 0 12px;
 }
+.diff-add {
+  background: var(--muse-diff-add-bg);
+  color: var(--muse-diff-add-fg);
+}
 .diff-del {
-  display: block;
   background: var(--muse-diff-del-bg);
   color: var(--muse-diff-del-fg);
-  margin: 0 -12px;
-  padding: 0 12px;
 }
 
 /* Streaming Indicator */
@@ -811,6 +813,28 @@ body[data-mode="chat"] .code-apply-btn {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  overflow-wrap: anywhere;
+}
+.approval-title > span {
+  min-width: 0;
+}
+.approval-title > button {
+  flex-shrink: 0;
+}
+.btn-danger {
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  background: var(--muse-error);
+  color: var(--muse-on-accent);
+  transition: opacity var(--ease);
+}
+.btn-danger:hover {
+  opacity: 0.9;
 }
 .approval-card .code-card {
   margin: 0;
@@ -858,6 +882,15 @@ body[data-mode="chat"] .code-apply-btn {
   color: var(--muse-fg-body);
   background: transparent;
   border: 1px solid var(--muse-hairline);
+}
+.checkpoint-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.checkpoint-row > button {
+  flex-shrink: 0;
 }
 .checkpoint-row.undone {
   opacity: 0.55;
@@ -982,10 +1015,13 @@ body[data-mode="chat"] .code-apply-btn {
   outline: none;
   box-shadow: none;
 }
-.composer button:focus,
-.composer button:focus-visible {
+.composer button:focus {
   outline: none;
   box-shadow: none;
+}
+.composer button:focus-visible {
+  outline: 1.5px solid var(--muse-hairline-focus);
+  outline-offset: 1px;
 }
 .composer .icon-btn:focus-visible {
   background: var(--muse-surface-hover);
@@ -1169,6 +1205,10 @@ body[data-mode="turbo"] .mode-trigger .mode-icon {
   border-color: var(--muse-hairline-strong);
   color: var(--muse-fg);
 }
+.mode-option.active:focus-visible {
+  outline: 1.5px solid var(--muse-hairline-focus);
+  outline-offset: -1px;
+}
 .mode-option.active .mode-icon {
   color: var(--muse-fg);
 }
@@ -1269,26 +1309,23 @@ body[data-mode="turbo"] .mode-trigger .mode-icon {
 }
 
 @media (max-width: 300px) {
+  .conn-label,
   .composer-hint {
     display: none;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .thinking-dot,
-  .step-spinner,
-  .stream-cursor {
-    animation: none;
+@media (max-height: 440px) {
+  #configuration {
+    max-height: 38vh;
   }
-  .composer,
-  .icon-btn,
-  .mode-trigger,
-  .mode-option,
-  .circle-btn,
-  .suggestion-card,
-  .suggestion-arrow,
-  .thinking-chevron,
-  .step-detail-chevron {
-    transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }

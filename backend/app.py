@@ -1,21 +1,29 @@
 import asyncio
 import contextlib
 import json
-import logging
+import os
+from pathlib import Path
 import secrets
 import uuid
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .config import BrowserSettings, Settings
-from .database import Database
-from .providers import BrowserProvider, DemoProvider
+from .database import Database, normalize_workspace
+from .providers import BrowserProvider
 from .runs import RunManager, TERMINAL
 
-logger = logging.getLogger("muse-agent")
+
+def _read_package_version() -> str:
+    pkg_path = Path(__file__).resolve().parent.parent / "extension" / "package.json"
+    try:
+        data = json.loads(pkg_path.read_text("utf-8"))
+        return str(data.get("version") or "0.4.1")
+    except Exception:
+        return "0.4.1"
 
 
 class SelectionContext(BaseModel):
@@ -49,12 +57,12 @@ class StartMessage(BaseModel):
     provider: Literal["demo", "browser"] = "demo"
     mode: Literal["chat", "edit", "agent"] = "agent"
     environment: str | None = Field(default=None, max_length=120)
-    session_id: str | None = None
-    active_file: str | None = None
+    session_id: str | None = Field(default=None, max_length=100)
+    active_file: str | None = Field(default=None, max_length=2000)
     selection: SelectionContext | None = None
     diagnostics: list[DiagnosticItem] | None = Field(default=None, max_length=30)
     attached_files: list[AttachedFile] | None = Field(default=None, max_length=5)
-    workspace_files: list[str] | None = Field(default=None, max_length=80)
+    workspace_files: list[Annotated[str, Field(max_length=500)]] | None = Field(default=None, max_length=80)
     project_instructions: str | None = Field(default=None, max_length=4500)
     max_steps: int = Field(default=20, ge=1, le=40)
     protocol_version: Literal[2]
@@ -81,13 +89,36 @@ def create_app(settings: Settings | None = None, provider_override=None):
     app.state.db = db
     app.state.browser = browser
     app.state.manager = manager
+    version = _read_package_version()
+    active_sockets: set[WebSocket] = set()
+    shutting_down = False
+    allow_testserver = bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
     def valid_auth(headers):
         return secrets.compare_digest(headers.get("authorization", ""), "Bearer " + settings.token)
 
     def valid_host(headers):
-        host = headers.get("host", "").split(":")[0].lower()
-        return host in {"localhost", "127.0.0.1", "testserver"}
+        raw = headers.get("host", "").strip().lower()
+        if not raw:
+            return False
+        if raw.startswith("["):
+            end = raw.find("]")
+            if end == -1:
+                return False
+            host = raw[: end + 1]
+            rest = raw[end + 1 :]
+        elif ":" in raw:
+            host, rest = raw.split(":", 1)
+            rest = ":" + rest
+        else:
+            host, rest = raw, ""
+        if rest:
+            if not rest.startswith(":") or not rest[1:].isdigit():
+                return False
+        allowed = {"localhost", "127.0.0.1", "[::1]"}
+        if allow_testserver:
+            allowed.add("testserver")
+        return host in allowed
 
     def auth(request: Request):
         if not valid_host(request.headers) or not valid_auth(request.headers):
@@ -95,7 +126,7 @@ def create_app(settings: Settings | None = None, provider_override=None):
 
     @app.get("/health")
     async def health():
-        return {"ok": True, "app": "muse-agent-trial", "version": "0.4.1", "protocol_version": 2, "schema_version": 4}
+        return {"ok": True, "app": "muse-agent-trial", "version": version, "protocol_version": 2, "schema_version": 4}
 
     @app.get("/api/status", dependencies=[Depends(auth)])
     async def status():
@@ -111,19 +142,25 @@ def create_app(settings: Settings | None = None, provider_override=None):
 
     @app.post("/api/browser/open", dependencies=[Depends(auth)])
     async def open_browser():
+        if browser.busy:
+            raise HTTPException(409, "Browser đang chạy tác vụ")
         try:
-            if browser.busy:
-                raise ValueError("Browser đang chạy tác vụ")
             return await browser.open()
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"Không mở được trình duyệt Muse: {exc}") from exc
 
     @app.post("/api/browser/probe", dependencies=[Depends(auth)])
     async def probe():
+        if browser.busy:
+            raise HTTPException(409, "Không kiểm tra selector trong lúc agent đang chạy")
         try:
             return await browser.probe()
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"Lỗi kiểm tra selector Muse: {exc}") from exc
 
     @app.get("/api/sessions", dependencies=[Depends(auth)])
     async def sessions(workspace: str):
@@ -132,27 +169,33 @@ def create_app(settings: Settings | None = None, provider_override=None):
     @app.get("/api/sessions/{session_id}", dependencies=[Depends(auth)])
     async def history(session_id: str, workspace: str):
         session = db.get_session(session_id)
-        if not session or session["workspace"] != workspace:
+        if not session or normalize_workspace(session["workspace"]) != normalize_workspace(workspace):
             raise HTTPException(404, "Không tìm thấy phiên trong workspace này")
         return {"session": session, "events": db.history(session_id)}
 
     @app.post("/api/admin/shutdown", dependencies=[Depends(auth)])
     async def shutdown():
+        nonlocal shutting_down
         active = db.active_run_count()
         if active or browser.busy:
             raise HTTPException(409, "Dừng các tác vụ trước khi tắt backend")
         callback = getattr(app.state, 'shutdown', None)
         if not callback:
             raise HTTPException(503, 'Server không có bộ điều khiển shutdown')
+        shutting_down = True
+        for ws in list(active_sockets):
+            with contextlib.suppress(RuntimeError, WebSocketDisconnect):
+                await ws.close(code=1001)
         asyncio.get_running_loop().call_later(.3, callback)
         return {'ok': True}
 
     @app.websocket("/ws/agent")
     async def agent(websocket: WebSocket):
-        if not valid_auth(websocket.headers) or not valid_host(websocket.headers) or websocket.headers.get("origin"):
+        if shutting_down or not valid_auth(websocket.headers) or not valid_host(websocket.headers) or websocket.headers.get("origin"):
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        active_sockets.add(websocket)
         run_id = None
         owner = str(uuid.uuid4())
         sender = None
@@ -187,6 +230,8 @@ def create_app(settings: Settings | None = None, provider_override=None):
             if len(raw.encode("utf-8")) > 262144:
                 raise ValueError('Yêu cầu quá lớn')
             first = json.loads(raw)
+            if not isinstance(first, dict):
+                raise ValueError('Yêu cầu phải là JSON object')
             if first.get('protocol_version') != 2:
                 raise ValueError('Protocol không tương thích. Cập nhật backend và extension lên 0.2.')
             if first.get('type') == 'start':
@@ -198,25 +243,29 @@ def create_app(settings: Settings | None = None, provider_override=None):
                 run_id = first.get('run_id')
                 client_id, workspace = first.get('client_id'), first.get('workspace')
                 after = first.get('last_seq', 0)
+                if not isinstance(run_id, str) or not run_id or not isinstance(client_id, str) or not client_id or not isinstance(workspace, str) or not workspace:
+                    raise ValueError('Thiếu run_id/client_id/workspace hợp lệ')
                 if type(after) is not int or after < 0:
                     raise ValueError('last_seq không hợp lệ')
             else:
                 raise ValueError('Cần start hoặc resume')
-            row = manager.attach(run_id, client_id, workspace, owner)
-            if after > row['seq']:
-                raise ValueError('Cursor vượt sự kiện đã lưu')
+            row = manager.attach(run_id, client_id, workspace, owner, after=after)
             await send({'type': 'attached', 'protocol_version': 2, 'run_id': run_id, 'session_id': row['session_id'], 'state': row['status']})
             pending = manager.tool(run_id)
-            if after > 0 and pending and row['status'] not in TERMINAL:
+            already_replayed = pending and any(ev.get('type') == 'tool_call' and ev.get('id') == pending.get('id') for ev in db.replay(run_id, after))
+            if after > 0 and pending and not already_replayed and row['status'] not in TERMINAL:
                 await send(pending)
-            sender = asyncio.create_task(events(after))
             if row['status'] in TERMINAL and after >= row['seq']:
                 await send({'type': 'done', 'run_id': run_id, 'state': row['status']})
+            else:
+                sender = asyncio.create_task(events(after))
             while True:
                 raw = await asyncio.wait_for(websocket.receive_text(), 35)
                 if len(raw.encode()) > 1048576:
                     raise ValueError('Kết quả công cụ quá lớn')
                 message = json.loads(raw)
+                if not isinstance(message, dict):
+                    raise ValueError('Thông điệp phải là JSON object')
                 kind = message.get('type')
                 if kind in {'ping', 'pong'}:
                     if kind == 'ping':
@@ -234,6 +283,7 @@ def create_app(settings: Settings | None = None, provider_override=None):
                 await send({'type': 'error', 'fatal': True, 'message': str(exc)[:2000]})
                 await websocket.close(code=1008)
         finally:
+            active_sockets.discard(websocket)
             if run_id and run_id in manager.live:
                 manager.detach(run_id, owner)
             if sender:

@@ -81,7 +81,11 @@ export class ToolJournal {
       await this.save(file, { ...entry, state: 'completed', result });
       return result;
     }
-    if (signal.aborted) return { ok: false, cancelled: true, error: 'Đã dừng' };
+    if (signal.aborted) {
+      const result: ToolResult = { ok: false, cancelled: true, error: 'Đã dừng' };
+      await this.save(file, { ...entry, state: 'completed', result });
+      return result;
+    }
     await this.save(file, { ...entry, state: 'running' });
     this.tools.adapter.onPhase = phase;
     let result: ToolResult;

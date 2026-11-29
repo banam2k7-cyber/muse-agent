@@ -54,18 +54,25 @@
     }
 
     function setEditorContext(next) {
+      const prevSel = editorContext.selection;
+      const nextSel = next.selection || null;
+      const nextDiag = next.diagnosticsCount || 0;
+      const selChanged = Boolean(nextSel) && (
+        !prevSel || prevSel.path !== nextSel.path || prevSel.start_line !== nextSel.start_line || prevSel.end_line !== nextSel.end_line
+      );
+      if (!nextSel || selChanged) dismissed.selection = false;
+      if (!nextDiag || nextDiag > editorContext.diagnosticsCount) dismissed.diagnostics = false;
       editorContext = {
         activeFile: next.activeFile || null,
-        selection: next.selection || null,
-        diagnosticsCount: next.diagnosticsCount || 0,
+        selection: nextSel,
+        diagnosticsCount: nextDiag,
       };
-      if (!editorContext.selection) dismissed.selection = false;
-      if (!editorContext.diagnosticsCount) dismissed.diagnostics = false;
       renderChips();
     }
 
     function closeMention() {
       $('mentionMenu').hidden = true;
+      $('prompt').removeAttribute('aria-activedescendant');
       mentionRange = null;
       mentionMatches = [];
       mentionIndex = 0;
@@ -73,21 +80,42 @@
 
     function applyMention(filePath) {
       const attached = getAttachedPaths();
-      if (!attached.includes(filePath) && attached.length < 5) setAttachedPaths([...attached, filePath]);
+      if (!attached.includes(filePath)) {
+        if (attached.length < 5) {
+          setAttachedPaths([...attached, filePath]);
+        } else {
+          setStatus('Tối đa 5 file đính kèm cùng lúc.');
+        }
+      }
+      let caretPos = $('prompt').selectionStart ?? $('prompt').value.length;
       if (mentionRange) {
         const box = $('prompt');
         box.value = box.value.slice(0, mentionRange.start) + box.value.slice(mentionRange.end);
+        caretPos = mentionRange.start;
         resizePrompt();
       }
       closeMention();
       save();
+      saveDraft();
       renderChips();
-      $('prompt').focus();
+      const box = $('prompt');
+      box.focus();
+      if (typeof box.setSelectionRange === 'function') {
+        box.setSelectionRange(caretPos, caretPos);
+      }
     }
 
     function updateMentionHighlight() {
       const items = $('mentionMenu').querySelectorAll('.mention-item');
-      items.forEach((el, idx) => el.classList.toggle('active', idx === mentionIndex));
+      items.forEach((el, idx) => {
+        const active = idx === mentionIndex;
+        el.classList.toggle('active', active);
+        el.setAttribute('aria-selected', String(active));
+        if (active) {
+          $('prompt').setAttribute('aria-activedescendant', el.id);
+          el.scrollIntoView?.({ block: 'nearest' });
+        }
+      });
     }
 
     function renderMentionMenu(query) {
@@ -99,12 +127,16 @@
       mentionMatches.forEach((filePath, idx) => {
         const item = document.createElement('button');
         item.type = 'button';
+        item.id = `mention-opt-${idx}`;
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', String(idx === mentionIndex));
         item.className = 'mention-item' + (idx === mentionIndex ? ' active' : '');
         item.textContent = filePath;
         item.addEventListener('click', () => applyMention(filePath));
         menu.append(item);
       });
       menu.hidden = false;
+      updateMentionHighlight();
     }
 
     function checkMention() {
@@ -141,7 +173,7 @@
       $('modeTrigger').setAttribute('aria-expanded', 'false');
     }
 
-    function setMode(next) {
+    function setMode(next, { persist = true } = {}) {
       const validMode = ['chat', 'edit', 'agent', 'turbo'].includes(next) ? next : 'agent';
       setModeState(validMode);
       document.body.dataset.mode = validMode;
@@ -157,7 +189,7 @@
         btn.setAttribute('aria-checked', String(active));
       }
       closeModeMenu();
-      save();
+      if (persist) save();
     }
 
     function start() {
@@ -208,11 +240,17 @@
         $('modeTrigger').focus();
       }
     });
+    document.querySelector('.mode-picker')?.addEventListener('focusout', event => {
+      if (!$('modeMenu').hidden && !event.currentTarget.contains(event.relatedTarget)) {
+        closeModeMenu();
+      }
+    });
     for (const btn of document.querySelectorAll('.mode-option')) {
       btn.addEventListener('click', () => { if (!getBusy()) setMode(btn.dataset.mode); });
     }
     document.addEventListener('click', event => {
       if (!$('modeMenu').hidden && !event.target.closest('.mode-picker')) closeModeMenu();
+      if (!$('mentionMenu').hidden && !event.target.closest('#mentionMenu') && event.target !== $('prompt')) closeMention();
     });
     $('attach').addEventListener('click', () => post('pickFiles'));
     $('send').addEventListener('click', start);
@@ -239,6 +277,14 @@
       }
       if (event.key === 'Escape') {
         if (!$('mentionMenu').hidden) { event.stopPropagation(); closeMention(); return; }
+        if (!$('modeMenu').hidden) { event.stopPropagation(); closeModeMenu(); $('modeTrigger').focus(); return; }
+        if (!$('configuration').hidden) {
+          event.stopPropagation();
+          $('configuration').hidden = true;
+          $('settings').setAttribute('aria-expanded', 'false');
+          $('settings').focus();
+          return;
+        }
         if (getBusy()) { event.preventDefault(); event.stopPropagation(); expirePendingApprovals(); post('stop'); return; }
       }
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -248,7 +294,14 @@
     });
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape') {
+        if (!$('mentionMenu').hidden) { closeMention(); return; }
         if (!$('modeMenu').hidden) { closeModeMenu(); return; }
+        if (!$('configuration').hidden) {
+          $('configuration').hidden = true;
+          $('settings').setAttribute('aria-expanded', 'false');
+          $('settings').focus();
+          return;
+        }
         if (getBusy()) { expirePendingApprovals(); post('stop'); }
       }
     });

@@ -51,16 +51,31 @@ export class WorkspaceTools {
     if (normalized && (await this.rules()).ignores(normalized + (directory ? '/' : ''))) throw new Error('File bị loại khỏi context bởi .gitignore/.museignore');
     const realRoot = await this.realRoot();
     let ancestor = target;
+    let resolvedReal = realRoot;
     while (true) {
       try {
         const real = await fs.realpath(ancestor);
         if (!inside(realRoot, real)) throw new Error('Symlink/junction trỏ ra ngoài workspace');
+        resolvedReal = real;
         break;
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
         const parent = path.dirname(ancestor);
         if (parent === ancestor) throw error;
         ancestor = parent;
+      }
+    }
+    const trailing = path.relative(ancestor, target);
+    const canonicalTarget = trailing ? path.resolve(resolvedReal, trailing) : resolvedReal;
+    if (!inside(realRoot, canonicalTarget)) throw new Error('Symlink/junction trỏ ra ngoài workspace');
+    const canonicalRel = path.relative(realRoot, canonicalTarget).split(path.sep).join('/');
+    if (canonicalRel) {
+      const canonicalSegments = canonicalRel.split('/');
+      if (canonicalSegments.some(part => SKIP.has(part.toLowerCase()) || secretName(part) || /[. ]$/.test(part) && part !== '.' && part !== '..')) {
+        throw new Error('Không truy cập thư mục hệ thống, dependency hoặc file bí mật');
+      }
+      if ((await this.rules()).ignores(canonicalRel + (directory ? '/' : ''))) {
+        throw new Error('File bị loại khỏi context bởi .gitignore/.museignore');
       }
     }
     if (directory && !(await fs.stat(target)).isDirectory()) throw new Error('cwd/path cần là thư mục');
@@ -181,6 +196,7 @@ export class WorkspaceTools {
   ): Promise<{ ok: true; sha256: string } | { ok: false; denied: true; error: string }> {
     this.adapter.onPhase?.('awaiting_approval');
     if (!this.adapter.confirmWrite || !await this.adapter.confirmWrite({ path: relPath, target, before, after })) {
+      cancelled(signal);
       return { ok: false, denied: true, error: 'Bạn từ chối sửa file' };
     }
     cancelled(signal);
@@ -256,7 +272,10 @@ export class WorkspaceTools {
     const timeout = args.timeout_seconds ?? 60;
     if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout < 1 || timeout > 300) throw new Error('timeout_seconds cần từ 1 đến 300');
     this.adapter.onPhase?.('awaiting_approval');
-    if (!this.adapter.confirmCommand || !await this.adapter.confirmCommand({ command: args.command, cwd, timeout })) return { ok: false, denied: true, error: 'Bạn từ chối chạy lệnh' };
+    if (!this.adapter.confirmCommand || !await this.adapter.confirmCommand({ command: args.command, cwd, timeout })) {
+      cancelled(signal);
+      return { ok: false, denied: true, error: 'Bạn từ chối chạy lệnh' };
+    }
     cancelled(signal);
     await this.resolve(args.cwd ?? '.', { directory: true });
     this.adapter.onPhase?.('executing_tool');

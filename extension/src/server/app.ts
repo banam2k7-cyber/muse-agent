@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { Settings, validateBrowserSettings } from './config';
 import { BrowserProvider } from './providers';
 import { RunManager, type ProviderLike, validateStartMessage } from './runs';
-import { Store, TERMINAL_STATES } from './store';
+import { Store, TERMINAL_STATES, normalizeWorkspacePath } from './store';
 
 function readPackageVersion(): string {
   try {
@@ -38,17 +38,21 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 function readJsonBody(req: http.IncomingMessage, maxBytes = 262144): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let rejected = false;
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => {
+      if (rejected) return;
       size += chunk.length;
       if (size > maxBytes) {
+        rejected = true;
+        req.pause();
         reject(Object.assign(new Error('Yêu cầu quá lớn'), { status: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (rejected) return;
       try {
         const text = Buffer.concat(chunks).toString('utf8');
         resolve(text ? JSON.parse(text) : {});
@@ -56,8 +60,19 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 262144): Promise<unk
         reject(Object.assign(new Error('JSON không hợp lệ'), { status: 400 }));
       }
     });
-    req.on('error', reject);
+    req.on('error', err => {
+      if (!rejected) reject(err);
+    });
   });
+}
+
+function decodeWsData(rawData: unknown): string {
+  if (typeof rawData === 'string') return rawData;
+  if (Buffer.isBuffer(rawData)) return rawData.toString('utf8');
+  if (Array.isArray(rawData)) return Buffer.concat(rawData).toString('utf8');
+  if (rawData instanceof ArrayBuffer) return Buffer.from(rawData).toString('utf8');
+  if (ArrayBuffer.isView(rawData)) return Buffer.from(rawData.buffer, rawData.byteOffset, rawData.byteLength).toString('utf8');
+  return String(rawData);
 }
 
 export interface ServerInstance {
@@ -120,7 +135,12 @@ export function createServer(options: {
           return;
         }
         const body = await readJsonBody(req);
-        const validated = validateBrowserSettings(body);
+        let validated;
+        try {
+          validated = validateBrowserSettings(body);
+        } catch (err) {
+          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { status: 400 });
+        }
         await browser.close();
         settings.saveBrowser(validated);
         sendJson(res, 200, { ok: true });
@@ -129,17 +149,29 @@ export function createServer(options: {
 
       if (method === 'POST' && pathname === '/api/browser/open') {
         if (browser.busy) {
-          sendJson(res, 400, { detail: 'Browser đang chạy tác vụ' });
+          sendJson(res, 409, { detail: 'Browser đang chạy tác vụ' });
           return;
         }
-        const out = await browser.open();
-        sendJson(res, 200, out);
+        try {
+          const out = await browser.open();
+          sendJson(res, 200, out);
+        } catch (err) {
+          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { status: 400 });
+        }
         return;
       }
 
       if (method === 'POST' && pathname === '/api/browser/probe') {
-        const out = await browser.probe();
-        sendJson(res, 200, out);
+        if (browser.busy) {
+          sendJson(res, 409, { detail: 'Không kiểm tra selector trong lúc agent đang chạy' });
+          return;
+        }
+        try {
+          const out = await browser.probe();
+          sendJson(res, 200, out);
+        } catch (err) {
+          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { status: 400 });
+        }
         return;
       }
 
@@ -153,7 +185,7 @@ export function createServer(options: {
         const sessionId = decodeURIComponent(pathname.slice('/api/sessions/'.length));
         const workspace = reqUrl.searchParams.get('workspace') || '';
         const session = store.getSession(sessionId);
-        if (!session || session.workspace !== workspace) {
+        if (!session || normalizeWorkspacePath(session.workspace) !== normalizeWorkspacePath(workspace)) {
           sendJson(res, 404, { detail: 'Không tìm thấy phiên trong workspace này' });
           return;
         }
@@ -176,13 +208,21 @@ export function createServer(options: {
 
       sendJson(res, 404, { detail: 'Not found' });
     } catch (err) {
-      const status = (err as { status?: number }).status || 400;
+      const status = (err as { status?: number }).status || 500;
       sendJson(res, status, { detail: err instanceof Error ? err.message : String(err) });
+      if (status === 413) res.once('finish', () => req.destroy());
     }
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (reqUrl.pathname !== '/ws/agent' || !validAuth(req.headers, settings.token) || !validHost(req.headers) || req.headers.origin) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -201,7 +241,12 @@ export function createServer(options: {
 
     const sendWs = (payload: unknown): void => {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(payload));
+        try {
+          ws.send(JSON.stringify(payload));
+        } catch {
+          closed = true;
+          pumpStop = true;
+        }
       }
     };
 
@@ -250,10 +295,14 @@ export function createServer(options: {
     let msgQueue = Promise.resolve();
     const handleMessage = async (rawData: unknown) => {
       try {
-        const text = Buffer.isBuffer(rawData) ? rawData.toString('utf8') : String(rawData);
+        const text = decodeWsData(rawData);
         if (!started) {
           if (Buffer.byteLength(text, 'utf8') > 262144) throw new Error('Yêu cầu quá lớn');
-          const first = JSON.parse(text) as Record<string, unknown>;
+          const parsedFirst = JSON.parse(text) as unknown;
+          if (!parsedFirst || typeof parsedFirst !== 'object' || Array.isArray(parsedFirst)) {
+            throw new Error('Yêu cầu phải là JSON object');
+          }
+          const first = parsedFirst as Record<string, unknown>;
           if (first.protocol_version !== 2) throw new Error('Protocol không tương thích. Cập nhật backend và extension lên 0.2.');
           let clientId: string;
           let workspace: string;
@@ -264,35 +313,40 @@ export function createServer(options: {
             clientId = startMsg.client_id;
             workspace = startMsg.workspace;
           } else if (first.type === 'resume') {
-            runId = typeof first.run_id === 'string' ? first.run_id : null;
-            clientId = String(first.client_id || '');
-            workspace = String(first.workspace || '');
+            runId = typeof first.run_id === 'string' && first.run_id ? first.run_id : null;
+            clientId = typeof first.client_id === 'string' ? first.client_id : '';
+            workspace = typeof first.workspace === 'string' ? first.workspace : '';
             after = first.last_seq === undefined ? 0 : (first.last_seq as number);
-            if (!runId || typeof after !== 'number' || !Number.isInteger(after) || after < 0) {
-              throw new Error('last_seq không hợp lệ');
+            if (!runId || !clientId || !workspace || typeof after !== 'number' || !Number.isInteger(after) || after < 0) {
+              throw new Error('resume không hợp lệ');
             }
           } else {
             throw new Error('Cần start hoặc resume');
           }
-          const row = manager.attach(runId, clientId, workspace, owner);
-          if (after > row.seq) throw new Error('Cursor vượt sự kiện đã lưu');
+          const row = manager.attach(runId, clientId, workspace, owner, after);
           started = true;
           resetReceiveTimer(35000);
           sendWs({ type: 'attached', protocol_version: 2, run_id: runId, session_id: row.session_id, state: row.status });
           const pending = manager.tool(runId);
-          if (after > 0 && pending && !TERMINAL_STATES.has(row.status)) {
+          const alreadyReplayed = pending && store.replay(runId, after).some(ev => ev.type === 'tool_call' && ev.id === pending.id);
+          if (after > 0 && pending && !alreadyReplayed && !TERMINAL_STATES.has(row.status)) {
             sendWs(pending);
           }
-          void pumpEvents(after);
           if (TERMINAL_STATES.has(row.status) && after >= row.seq) {
             sendWs({ type: 'done', run_id: runId, state: row.status });
+          } else {
+            void pumpEvents(after).catch(err => failFatal(err instanceof Error ? err.message : String(err)));
           }
           return;
         }
 
         resetReceiveTimer(35000);
         if (Buffer.byteLength(text, 'utf8') > 1048576) throw new Error('Kết quả công cụ quá lớn');
-        const message = JSON.parse(text) as Record<string, unknown>;
+        const parsedMsg = JSON.parse(text) as unknown;
+        if (!parsedMsg || typeof parsedMsg !== 'object' || Array.isArray(parsedMsg)) {
+          throw new Error('Thông điệp phải là JSON object');
+        }
+        const message = parsedMsg as Record<string, unknown>;
         const kind = message.type;
         if (kind === 'ping' || kind === 'pong') {
           if (kind === 'ping') sendWs({ type: 'pong' });
@@ -310,13 +364,18 @@ export function createServer(options: {
     ws.on('message', rawData => {
       msgQueue = msgQueue.then(() => handleMessage(rawData));
     });
+    ws.on('error', () => {
+      closed = true;
+      pumpStop = true;
+      if (receiveTimer) clearTimeout(receiveTimer);
+    });
 
     ws.on('close', () => {
       closed = true;
       pumpStop = true;
       if (receiveTimer) clearTimeout(receiveTimer);
-      if (runId) {
-        manager.runtime(runId).changed.set();
+      if (runId && started) {
+        manager.live.get(runId)?.changed.set();
         manager.detach(runId, owner);
       }
     });

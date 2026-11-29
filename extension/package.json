@@ -65,7 +65,7 @@
         "museAgent.autoApplyEdits": {
           "type": "boolean",
           "default": false,
-          "description": "Tự áp dụng thay đổi file trong workspace. Lệnh terminal luôn cần duyệt."
+          "description": "Tự áp dụng thay đổi file trong workspace. Lệnh terminal mặc định cần duyệt (khi bật Turbo cho lượt chạy, lệnh nguy hiểm vẫn luôn hỏi duyệt thủ công)."
         },
         "museAgent.backendPath": {
           "type": "string",

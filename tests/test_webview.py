@@ -172,12 +172,41 @@ def test_shipped_chat_ui(tmp_path):
             err_toggle.click()
             assert err_detail.is_hidden()
 
-            # Config drawer
+            # Config drawer: Escape closes Settings without stopping when idle
+            page.get_by_role("button", name="Cấu hình").click()
+            assert page.locator("#configuration").is_visible()
+            page.keyboard.press("Escape")
+            assert page.locator("#configuration").is_hidden()
+
             page.get_by_role("button", name="Cấu hình").click()
             page.locator("#response_selector").fill(".assistant-message")
             page.get_by_role("button", name="Lưu cấu hình").click()
             assert page.evaluate("window.sent.at(-1).config.response_selector") == ".assistant-message"
             page.get_by_role("button", name="Đóng cấu hình").click()
+
+            # Diff highlighting only applies to explicit diff/patch fences, not YAML lists
+            page.evaluate("window.emit({type:'final',message:'```yaml\\n- item1\\n- item2\\n```'})")
+            yaml_card = page.locator(".code-card").last
+            assert yaml_card.locator(".diff-del").count() == 0
+
+            # Saved webview state survives reload + setMode() without being wiped
+            reload_page = browser.new_page(viewport={"width": 380, "height": 840})
+            reload_page.route("**/bridge.js", lambda route: route.fulfill(
+                content_type="application/javascript",
+                body="""
+                window.__persisted = { mode: 'chat', messages: [{ kind: 'user', text: 'persisted msg' }], seen: [] };
+                window.acquireVsCodeApi = () => ({
+                  postMessage: () => {},
+                  getState: () => window.__persisted,
+                  setState: st => { window.__persisted = st; },
+                });
+                """,
+            ))
+            reload_page.goto(f"http://127.0.0.1:{server.server_port}/index.html")
+            assert reload_page.locator(".msg-user").text_content() == "persisted msg"
+            reload_page.evaluate("composer.setMode('agent')")
+            assert len(reload_page.evaluate("window.__persisted.messages")) == 1
+            reload_page.close()
 
             artifacts = Path(os.environ.get('MUSE_AGENT_DEV_HOME', project.parent / (project.name + '-runtime'))) / 'artifacts'
             artifacts.mkdir(parents=True, exist_ok=True)

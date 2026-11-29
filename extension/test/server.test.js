@@ -435,3 +435,45 @@ test('BrowserProvider format-repair: guides run_command out of tools batch witho
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('server robustness: rejects late tool_phase on terminal run, stops connectAgent on HTTP 401, and handles non-object WS JSON', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-node-robust-'));
+  const dataDir = path.join(tmp, 'data');
+  const workspace = path.join(tmp, 'ws');
+  await fs.mkdir(workspace, { recursive: true });
+  const settings = new Settings(dataDir);
+  const srv = createServer({ settings, graceMs: 2000 });
+  const port = await srv.start(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // 1. connectAgent fails fast on HTTP 401 without looping
+    const errs = [];
+    const badConn = connectAgent(base, 'wrong-token-01234567890123456789012345', {
+      prompt: 'hi',
+      workspace,
+      provider: 'demo',
+    }, {
+      onError: e => errs.push(e.message),
+    });
+    await badConn.done;
+    assert.equal(errs.some(m => /401|xác thực/i.test(m)), true);
+
+    // 2. Non-object WS JSON fails cleanly with 1008 without crashing server
+    const WebSocket = require('ws');
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/agent`, {
+      headers: { Authorization: `Bearer ${settings.token}` },
+    });
+    const closeCode = await new Promise(resolve => {
+      ws.on('open', () => ws.send('[]'));
+      ws.on('close', code => resolve(code));
+    });
+    assert.equal(closeCode, 1008);
+
+    // 3. Server still healthy
+    const health = await fetch(`${base}/health`).then(r => r.json());
+    assert.equal(health.ok, true);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

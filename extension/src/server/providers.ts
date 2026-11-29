@@ -313,7 +313,11 @@ export class BrowserProvider {
   }
 
   async open(target?: string, force = false): Promise<{ opened: boolean; message: string }> {
-    if (this.openPromise) return this.openPromise;
+    if (this.openPromise) {
+      const res = await this.openPromise;
+      if (target || force) return this._openImpl(target, force);
+      return res;
+    }
     this.openPromise = this._openImpl(target, force).finally(() => { this.openPromise = null; });
     return this.openPromise;
   }
@@ -415,7 +419,7 @@ export class BrowserProvider {
       usable = usable && this.page?.url() === saved;
       this.cursor = usable ? (session?.context_cursor ?? 0) : 0;
       this.bootstrap = !usable;
-      if (this.bootstrap) this.promptMode = null;
+      this.promptMode = usable ? (session?.prompt_mode ?? 'chat') : null;
     } catch (err) {
       this.busy = false;
       throw err;
@@ -423,11 +427,16 @@ export class BrowserProvider {
   }
 
   async endRun(cancelled = false): Promise<void> {
-    if (cancelled && this.page && !this.page.isClosed()) {
-      await this.page.close();
-      this.page = null;
+    try {
+      if (cancelled && this.page && !this.page.isClosed()) {
+        await this.page.close();
+      }
+    } catch {
+      /* ignore close errors */
+    } finally {
+      if (cancelled) this.page = null;
+      this.busy = false;
     }
-    this.busy = false;
   }
 
   async probe(): Promise<{ counts: Record<string, number | null>; message: string }> {
@@ -564,12 +573,13 @@ export class BrowserProvider {
         w.__bridgeObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
       }
     });
-    await visible[0].fill(prompt, { timeout: 15000 });
+    await raceAbort(visible[0].fill(prompt, { timeout: 15000 }), signal);
     progress({ type: 'state', state: 'sending' });
     try {
-      if (config.send_selector) await page.locator(config.send_selector).click({ timeout: 15000 });
-      else await visible[0].press('Enter');
+      if (config.send_selector) await raceAbort(page.locator(config.send_selector).click({ timeout: 15000 }), signal);
+      else await raceAbort(visible[0].press('Enter'), signal);
     } catch (err) {
+      if ((err as Error)?.name === 'AbortError' || signal?.aborted) throw err;
       throw new DeliveryUnknown('Không rõ Muse đã nhận lần gửi này chưa. Không tự bấm Gửi lại; kiểm tra trình duyệt.', { cause: err });
     }
 
@@ -577,8 +587,15 @@ export class BrowserProvider {
     let ack = false;
     while (performance.now() < ackDeadline) {
       checkAborted(signal);
-      ack = await page.locator('[data-message-role="user"]').filter({ hasText: marker }).count() > 0;
-      if (ack) break;
+      try {
+        ack = await raceAbort(page.locator('[data-message-role="user"]').filter({ hasText: marker }).count(), signal) > 0;
+        if (ack) break;
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError' || signal?.aborted) throw err;
+        if (!/context was destroyed|navigation/i.test(String(err))) {
+          throw new DeliveryUnknown('Mất ngữ cảnh trang Muse sau khi gửi; không tự gửi lại.', { cause: err });
+        }
+      }
       await sleep(80, signal);
     }
     if (!ack) {
@@ -601,12 +618,22 @@ export class BrowserProvider {
 
     while (performance.now() < deadline) {
       checkAborted(signal);
-      const observed = await page.evaluate(() => (window as unknown as { __bridgeRevision?: number }).__bridgeRevision ?? 0);
-      if (observed !== revision || performance.now() - lastSnapshot >= 350) {
-        snapshot = await page.evaluate(
-          `(${SNAPSHOT_JS})(${JSON.stringify([config.response_selector, requestId, mode, config.stop_selector])})`,
-        ) as typeof snapshot;
-        lastSnapshot = performance.now();
+      try {
+        const observed = await raceAbort(page.evaluate(() => (window as unknown as { __bridgeRevision?: number }).__bridgeRevision ?? 0), signal);
+        if (observed !== revision || performance.now() - lastSnapshot >= 350) {
+          snapshot = await raceAbort(page.evaluate(
+            `(${SNAPSHOT_JS})(${JSON.stringify([config.response_selector, requestId, mode, config.stop_selector])})`,
+          ), signal) as typeof snapshot;
+          lastSnapshot = performance.now();
+        }
+        revision = observed;
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError' || signal?.aborted) throw err;
+        if (/context was destroyed|navigation/i.test(String(err))) {
+          await sleep(150, signal);
+          continue;
+        }
+        throw new DeliveryUnknown('Mất kết nối trang Muse khi đang chờ câu trả lời; không tự gửi lại.', { cause: err });
       }
       const candidates = snapshot.texts || [];
       const matching = candidates.filter(item => item.text.includes(requestId));
@@ -659,7 +686,6 @@ export class BrowserProvider {
           },
         };
       }
-      revision = observed;
       await sleep(revision ? 80 : 150, signal);
     }
     throw new DeliveryUnknown('Muse đã nhận prompt nhưng chưa có câu trả lời hoàn chỉnh. Kiểm tra hội thoại; không tự gửi lại.');

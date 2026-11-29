@@ -509,3 +509,30 @@ def test_ephemeral_progress_skips_db_and_live_runtime_cleaned_up(tmp_path):
         persisted = app.state.db.replay(run_id)
         assert all(ev['type'] != 'progress' for ev in persisted)
         assert run_id not in app.state.manager.live
+
+
+def test_backend_regression_guards(client, tmp_path):
+    http, settings = client
+    # 1. parse_action rejects non-object JSON with ValueError (not AttributeError)
+    with pytest.raises(ValueError):
+        parse_action('[]')
+
+    # 2. IPv6 loopback Host header is accepted; malformed port is rejected
+    assert http.get('/api/status', headers={'Host': '[::1]:8766'}).status_code == 200
+    assert http.get('/api/status', headers={'Host': 'localhost:evil'}).status_code == 401
+
+    # 3. Late tool_phase on a terminal run does not revert run status
+    from backend.app import create_app
+    app = http.app
+    ws_dir = str(tmp_path / 'LateWs')
+    sid = app.state.db.session(ws_dir, 'late', 'demo')
+    rid = str(uuid.uuid4())
+    app.state.db.create_run(rid, 'c' * 20, 's' * 20, sid, ws_dir, '{}', '2026-01-01T00:00:00Z')
+    app.state.db.state(rid, 'cancelled')
+    cid = str(uuid.uuid4())
+    app.state.db.insert_tool_call(cid, rid, json.dumps({'id': cid, 'fingerprint': 'fp'}))
+    rt = app.state.manager.runtime(rid)
+    rt.owner = 'owner-1'
+    with pytest.raises(ValueError, match='kết thúc'):
+        app.state.manager.accept(rid, 'owner-1', {'type': 'tool_phase', 'id': cid, 'fingerprint': 'fp', 'phase': 'executing_tool'})
+    assert app.state.db.run(rid)['status'] == 'cancelled'

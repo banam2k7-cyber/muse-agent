@@ -57,7 +57,7 @@ export function validateToolArgs(tool: string, rawArgs: unknown): Record<string,
     case 'search': {
       checkAllowedKeys(args, ['path', 'query'], tool);
       const pathVal = assertRelativePath(args.path, 'path');
-      if (typeof args.query !== 'string' || args.query.length < 1 || args.query.length > 1000) {
+      if (typeof args.query !== 'string' || args.query.length < 1 || args.query.length > 200) {
         throw new Error('query không hợp lệ');
       }
       return { path: pathVal, query: args.query };

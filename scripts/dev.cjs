@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const paths = require('./dev-paths.cjs');
-const commands = new Set(['setup', 'build', 'typecheck', 'test', 'package', 'test:host', 'test:live', 'verify', 'deploy']);
+const commands = new Set(['setup', 'build', 'typecheck', 'test', 'package', 'test:host', 'test:live', 'verify', 'deploy', 'check-syntax']);
 
 const JS_SYNTAX_TARGETS = [
   'backend/browser_dom.js',
@@ -19,6 +19,10 @@ const JS_SYNTAX_TARGETS = [
 async function stage() {
   await fs.mkdir(paths.extension, { recursive: true });
   await fs.mkdir(paths.artifacts, { recursive: true });
+  await fs.rm(path.join(paths.extension, 'dist'), { recursive: true, force: true });
+  for (const dir of ['src', 'media', 'test']) {
+    await fs.rm(path.join(paths.extension, dir), { recursive: true, force: true });
+  }
   for (const name of ['src', 'media', 'test', 'package.json', 'package-lock.json', 'tsconfig.json', '.vscodeignore', 'README.md', 'LICENSE']) {
     await fs.cp(path.join(paths.repo, 'extension', name), path.join(paths.extension, name), { recursive: true, force: true });
   }
@@ -43,7 +47,7 @@ function exec(command, args, options = {}) {
       if (options.allowFailure) resolve({ code: -1, stdout, stderr: err.message });
       else reject(err);
     });
-    child.once('exit', code => {
+    child.once('close', code => {
       if (code === 0 || options.allowFailure) resolve({ code, stdout, stderr });
       else reject(new Error(`${path.basename(command)} exit code ${code}${stderr ? ': ' + stderr.trim() : ''}`));
     });
@@ -99,11 +103,20 @@ async function tryGracefulShutdown(url, tokenPath) {
   }
 }
 
-async function verify() {
-  console.log('1/4 Checking JavaScript syntax...');
+async function checkSyntax() {
   for (const rel of JS_SYNTAX_TARGETS) {
     await exec(process.execPath, ['--check', path.join(paths.repo, rel)]);
   }
+  const backendDom = await fs.readFile(path.join(paths.repo, 'backend', 'browser_dom.js'));
+  const mediaDom = await fs.readFile(path.join(paths.repo, 'extension', 'media', 'browser_dom.js'));
+  if (!backendDom.equals(mediaDom)) {
+    throw new Error('backend/browser_dom.js and extension/media/browser_dom.js are out of sync');
+  }
+}
+
+async function verify() {
+  console.log('1/4 Checking JavaScript syntax & browser_dom.js parity...');
+  await checkSyntax();
   await stage();
   await ensureNodeModules();
   console.log('2/4 Running TypeScript typecheck...');
@@ -137,7 +150,7 @@ async function deploy() {
 
     console.log('3/3 Installing VSIX on WSL (if available) & checking running backends...');
     const wslDistro = process.env.MUSE_WSL_DISTRO || 'Ubuntu';
-    const wslCheck = await exec('wsl', ['-d', wslDistro, '-e', 'bash', '-c', 'find "$HOME/.vscode-server" -maxdepth 6 -name code-server 2>/dev/null | head -n 1'], { capture: true, allowFailure: true });
+    const wslCheck = await exec('wsl', ['-d', wslDistro, '-e', 'bash', '-c', 'ls -td "$HOME"/.vscode-server/bin/*/bin/code-server "$HOME"/.vscode-server/cli/servers/*/server/bin/code-server 2>/dev/null | head -n 1'], { capture: true, allowFailure: true });
     const serverBin = wslCheck.code === 0 ? wslCheck.stdout.trim() : '';
     if (serverBin) {
       const winPath = vsixPath.replace(/\\/g, '/');
@@ -146,32 +159,33 @@ async function deploy() {
       await exec('wsl', ['-d', wslDistro, '-e', serverBin, '--install-extension', wslVsix, '--force']);
       const wslStop = await exec('wsl', [
         '-d', wslDistro, '-e', 'bash', '-c',
-        'TOK="$HOME/.local/share/MuseAgent/auth-token"; [ -f "$TOK" ] || { echo no-token; exit 0; }; CODE=$(curl -sS --max-time 2 -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $(tr -d "\\r\\n" < "$TOK")" http://127.0.0.1:8767/api/admin/shutdown || echo 000); echo "$CODE"',
+        'DATA="${MUSE_AGENT_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/MuseAgent}"; TOK="$DATA/auth-token"; [ -f "$TOK" ] || { echo no-token; exit 0; }; URL="${MUSE_AGENT_BACKEND_URL:-http://127.0.0.1:8766}"; URL="${URL%/}"; CODE=$(printf "header = \\"Authorization: Bearer %s\\"\\n" "$(tr -d "\\r\\n" < "$TOK")" | curl -sS --max-time 2 -o /dev/null -w "%{http_code}" -X POST -K - "$URL/api/admin/shutdown" || echo 000); echo "$CODE"',
       ], { capture: true, allowFailure: true });
       const code = wslStop.stdout.trim();
       if (code === '200') console.log('Stopped WSL backend gracefully.');
       else if (code === '409') console.log('WSL backend has an active run; skipped stopping it (reload after run finishes).');
-      else if (code !== '000' && code !== 'no-token') console.log('Note: stop any older WSL backend on 8767 manually if still running.');
+      else if (code !== '000' && code !== 'no-token') console.log('Note: stop any older WSL backend manually if still running.');
     } else {
       console.log(`WSL (${wslDistro}) VS Code Server not found; skipped WSL install.`);
     }
 
-    const winStatus = await tryGracefulShutdown('http://127.0.0.1:8766', path.join(process.env.LOCALAPPDATA || '', 'MuseAgent', 'auth-token'));
+    const winDataDir = process.env.MUSE_AGENT_DATA_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'MuseAgent');
+    const winUrl = (process.env.MUSE_AGENT_BACKEND_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
+    const winStatus = await tryGracefulShutdown(winUrl, path.join(winDataDir, 'auth-token'));
     if (winStatus === 'stopped') console.log('Stopped Windows backend gracefully.');
     else if (winStatus === 'busy') console.log('Windows backend has an active run; skipped stopping it (reload after run finishes).');
-    else if (winStatus === 'no-token' || winStatus === 'other') console.log('Note: stop any older Windows backend on 8766 manually if still running.');
+    else if (winStatus === 'no-token' || winStatus === 'other') console.log('Note: stop any older Windows backend manually if still running.');
     return;
   }
 
   console.log('2/2 Installing VSIX locally...');
-  const cs = await exec('bash', ['-c', 'find "$HOME/.vscode-server" -maxdepth 6 -name code-server 2>/dev/null | head -n 1'], { capture: true, allowFailure: true });
-  const bin = cs.stdout.trim() || 'code';
+  const bin = 'code';
   await exec(bin, ['--install-extension', vsixPath, '--force']);
-  const dataDir = process.platform === 'darwin'
+  const dataDir = process.env.MUSE_AGENT_DATA_DIR || (process.platform === 'darwin'
     ? path.join(os.homedir(), 'Library', 'Application Support', 'MuseAgent')
-    : (process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, 'MuseAgent') : path.join(os.homedir(), '.local', 'share', 'MuseAgent'));
+    : (process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, 'MuseAgent') : path.join(os.homedir(), '.local', 'share', 'MuseAgent')));
   const localStatus = await tryGracefulShutdown(
-    (process.env.MUSE_AGENT_BACKEND_URL || 'http://127.0.0.1:8767').replace(/\/+$/, ''),
+    (process.env.MUSE_AGENT_BACKEND_URL || 'http://127.0.0.1:8766').replace(/\/+$/, ''),
     path.join(dataDir, 'auth-token'),
   );
   if (localStatus === 'stopped') console.log('Stopped local backend gracefully.');
@@ -180,7 +194,11 @@ async function deploy() {
 
 async function run(command) {
   if (command === 'paths') { console.log(JSON.stringify(paths, null, 2)); return; }
-  if (!commands.has(command)) throw new Error('Usage: node scripts/dev.cjs setup|build|typecheck|test|package|test:host|test:live|verify|deploy|paths');
+  if (!commands.has(command)) throw new Error('Usage: node scripts/dev.cjs setup|build|typecheck|test|package|test:host|test:live|verify|deploy|check-syntax|paths');
+  if (command === 'check-syntax') {
+    await checkSyntax();
+    return;
+  }
   if (command === 'verify') {
     await verify();
   } else if (command === 'deploy') {

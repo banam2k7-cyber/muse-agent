@@ -13,6 +13,7 @@ export interface SessionRecord {
   updated_at: string;
   browser_url: string | null;
   context_cursor: number;
+  prompt_mode?: string | null;
 }
 
 export interface SessionEvent {
@@ -49,16 +50,48 @@ function assertSafeId(id: string, label: string): string {
   return id;
 }
 
+export function normalizeWorkspacePath(raw: string): string {
+  const resolved = path.resolve(raw);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function atomicWriteJson(filePath: string, value: unknown): void {
-  const tmp = filePath + '.tmp';
-  fsSync.writeFileSync(tmp, JSON.stringify(value), 'utf8');
-  fsSync.renameSync(tmp, filePath);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const fd = fsSync.openSync(tmp, 'w', 0o600);
+  try {
+    fsSync.writeFileSync(fd, JSON.stringify(value), 'utf8');
+    fsSync.fsyncSync(fd);
+  } finally {
+    fsSync.closeSync(fd);
+  }
+  for (let i = 0; i < 3; i++) {
+    try {
+      fsSync.renameSync(tmp, filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if ((code === 'EPERM' || code === 'EBUSY') && i < 2) continue;
+      try { fsSync.unlinkSync(tmp); } catch { /* ignore */ }
+      throw err;
+    }
+  }
 }
 
 function readJsonOrDefault<T>(filePath: string, fallback: T): T {
+  let raw: string;
   try {
-    return JSON.parse(fsSync.readFileSync(filePath, 'utf8')) as T;
-  } catch {
+    raw = fsSync.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return fallback;
+    console.error(`[Store] Failed reading ${filePath}:`, err);
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    const corrupt = `${filePath}.corrupt.${Date.now()}`;
+    try { fsSync.renameSync(filePath, corrupt); } catch { /* ignore */ }
+    console.error(`[Store] Quarantined corrupt JSON ${filePath} -> ${corrupt}:`, err);
     return fallback;
   }
 }
@@ -91,6 +124,7 @@ export class Store {
   private readonly toolCallsByRun = new Map<string, Map<string, ToolCallRecord>>();
   private readonly toolCallToRun = new Map<string, string>();
   private readonly eventCounters = new Map<string, number>();
+  private readonly runEventsCache = new Map<string, Array<Record<string, unknown> & { seq: number; type: string }>>();
 
   constructor(dir: string) {
     this.dir = path.resolve(dir);
@@ -105,7 +139,17 @@ export class Store {
     for (const s of savedSessions) this.sessionsMap.set(s.id, s);
 
     const savedRuns = readJsonOrDefault<RunRecord[]>(this.runsPath, []);
+    let seqReconciled = false;
     for (const r of savedRuns) {
+      const events = readNdjson<Record<string, unknown> & { seq: number; type: string }>(this.runEventsFile(r.id));
+      if (events.length) {
+        const maxSeq = events[events.length - 1].seq;
+        if (typeof maxSeq === 'number' && maxSeq > r.seq) {
+          r.seq = maxSeq;
+          seqReconciled = true;
+        }
+        this.runEventsCache.set(r.id, events);
+      }
       this.runsMap.set(r.id, r);
       const tools = readJsonOrDefault<ToolCallRecord[]>(this.toolsFile(r.id), []);
       if (tools.length) {
@@ -117,6 +161,7 @@ export class Store {
         this.toolCallsByRun.set(r.id, m);
       }
     }
+    if (seqReconciled) this.saveRuns();
     this.pruneOldRuns();
   }
 
@@ -155,6 +200,7 @@ export class Store {
       const ts = Date.parse(r.created_at);
       if (idx >= keepRecent || (Number.isFinite(ts) && ts < cutoffMs)) {
         this.runsMap.delete(r.id);
+        this.runEventsCache.delete(r.id);
         const tools = this.toolCallsByRun.get(r.id);
         if (tools) {
           for (const cid of tools.keys()) this.toolCallToRun.delete(cid);
@@ -171,9 +217,10 @@ export class Store {
 
   session(workspace: string, title: string, provider: string, sessionId?: string | null): string {
     const now = new Date().toISOString();
+    const normWs = normalizeWorkspacePath(workspace);
     if (sessionId) {
       const row = this.sessionsMap.get(sessionId);
-      if (!row || row.workspace !== workspace || row.provider !== provider) {
+      if (!row || normalizeWorkspacePath(row.workspace) !== normWs || row.provider !== provider) {
         throw new Error('Phiên không thuộc workspace hoặc provider hiện tại');
       }
       row.updated_at = now;
@@ -183,13 +230,14 @@ export class Store {
     const id = crypto.randomUUID();
     this.sessionsMap.set(id, {
       id,
-      workspace,
+      workspace: normWs,
       title: title.slice(0, 100),
       provider,
       created_at: now,
       updated_at: now,
       browser_url: null,
       context_cursor: 0,
+      prompt_mode: null,
     });
     this.saveSessions();
     return id;
@@ -219,8 +267,9 @@ export class Store {
   }
 
   sessions(workspace: string): SessionRecord[] {
+    const normWs = normalizeWorkspacePath(workspace);
     return [...this.sessionsMap.values()]
-      .filter(s => s.workspace === workspace)
+      .filter(s => normalizeWorkspacePath(s.workspace) === normWs)
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, 50);
   }
@@ -230,11 +279,12 @@ export class Store {
     return row ? { ...row } : null;
   }
 
-  thread(sessionId: string, url: string, cursor: number): void {
+  thread(sessionId: string, url: string, cursor: number, promptMode?: string | null): void {
     const row = this.sessionsMap.get(sessionId);
     if (row) {
       row.browser_url = url;
       row.context_cursor = cursor;
+      if (promptMode !== undefined) row.prompt_mode = promptMode;
       this.saveSessions();
     }
   }
@@ -245,6 +295,13 @@ export class Store {
     row.seq += 1;
     const enriched = { ...event, run_id: runId, seq: row.seq };
     fsSync.appendFileSync(this.runEventsFile(runId), JSON.stringify(enriched) + '\n', 'utf8');
+    let cached = this.runEventsCache.get(runId);
+    if (!cached) {
+      cached = readNdjson<Record<string, unknown> & { seq: number; type: string }>(this.runEventsFile(runId));
+      this.runEventsCache.set(runId, cached);
+    } else {
+      cached.push(enriched as unknown as Record<string, unknown> & { seq: number; type: string });
+    }
     this.saveRuns();
     return enriched;
   }
@@ -255,8 +312,12 @@ export class Store {
   }
 
   replay(runId: string, after = 0): Array<Record<string, unknown> & { seq: number; type: string }> {
-    const rows = readNdjson<Record<string, unknown> & { seq: number; type: string }>(this.runEventsFile(runId));
-    return rows.filter(ev => ev.seq > after);
+    let cached = this.runEventsCache.get(runId);
+    if (!cached) {
+      cached = readNdjson<Record<string, unknown> & { seq: number; type: string }>(this.runEventsFile(runId));
+      if (cached.length) this.runEventsCache.set(runId, cached);
+    }
+    return cached.filter(ev => ev.seq > after);
   }
 
   state(runId: string, status: string): void {
@@ -264,6 +325,9 @@ export class Store {
     if (row) {
       row.status = status;
       this.saveRuns();
+      if (TERMINAL_STATES.has(status) && this.runsMap.size > 60) {
+        this.pruneOldRuns();
+      }
     }
   }
 

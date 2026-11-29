@@ -3,6 +3,7 @@ const vscode = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
 
 let busy = false;
+let recoveryAvailable = false;
 let openingBrowser = false;
 let mode = 'agent';
 let browserConfig = { timeout_seconds: 180, stable_seconds: 4 };
@@ -16,9 +17,11 @@ const saved = vscode.getState?.();
 let saveTimer;
 const save = () => {
   clearTimeout(saveTimer);
+  if (savedMessages.length > 80) savedMessages = savedMessages.slice(-80);
+  if (seenEvents.size > 400) seenEvents = new Set([...seenEvents].slice(-200));
   vscode.setState?.({
-    workspace, mode, messages: savedMessages.slice(-150), prompt: $('prompt').value,
-    seen: [...seenEvents].slice(-1000), attachedPaths: attachedPaths.slice(0, 5),
+    workspace, mode, messages: savedMessages, prompt: $('prompt').value,
+    seen: [...seenEvents], attachedPaths: attachedPaths.slice(0, 5),
   });
 };
 const saveDebounced = () => {
@@ -47,7 +50,7 @@ const applyCodeSnippet = (lang, codeText) => {
 };
 
 const buildCodeCard = (lang, codeText) => window.MuseMarkdown.buildCodeCard(lang, codeText, openFileRef);
-const renderMarkdown = (container, raw) => window.MuseMarkdown.renderMarkdown(container, raw, openFileRef, applyCodeSnippet);
+const renderMarkdown = (container, raw, streaming = false) => window.MuseMarkdown.renderMarkdown(container, raw, openFileRef, streaming ? null : applyCodeSnippet, streaming);
 
 const { makeSvg, clipStoredDetail, mergeStoredDetail, summarizeToolCall, summarizeToolFailure, createRenderer } = window.MuseRender;
 const renderer = createRenderer({
@@ -60,23 +63,35 @@ const renderer = createRenderer({
   post,
   renderMarkdown,
   buildCodeCard,
-  retryWithPrompt: () => {
-    if (busy || !lastPrompt) return;
-    $('prompt').value = lastPrompt;
-    composer.resizePrompt();
-    composer.start();
+  retryWithPrompt: targetPrompt => {
+    const promptToRun = targetPrompt || lastPrompt;
+    if (busy || !promptToRun) return;
+    const currentMode = mode;
+    setLastPrompt(promptToRun);
+    post('start', {
+      prompt: promptToRun,
+      provider: 'browser',
+      mode: currentMode === 'turbo' ? 'agent' : currentMode,
+      autoApprove: currentMode === 'turbo',
+      includeSelection: true,
+      includeDiagnostics: true,
+      attachedPaths: attachedPaths.slice(0, 5),
+    });
+    setBusy(true);
   },
 });
 
 function setBusy(value) {
-  busy = value;
-  for (const id of ['new', 'history', 'saveConfig', 'probe', 'attach', 'modeTrigger']) $(id).disabled = value;
-  if (value) composer.closeModeMenu();
-  $('openBrowser').disabled = value || openingBrowser;
-  $('stop').hidden = !value;
-  $('send').hidden = value;
-  $('send').disabled = value || !$('prompt').value.trim();
-  if (!value) {
+  busy = Boolean(value);
+  for (const id of ['new', 'history', 'saveConfig', 'probe', 'attach', 'modeTrigger', 'resume']) $(id).disabled = busy;
+  for (const btn of document.querySelectorAll('.retry-btn')) btn.disabled = busy;
+  if (busy) composer.closeModeMenu();
+  $('openBrowser').disabled = busy || openingBrowser;
+  const showStop = busy || recoveryAvailable;
+  $('stop').hidden = !showStop;
+  $('send').hidden = showStop;
+  $('send').disabled = busy || !$('prompt').value.trim();
+  if (!busy) {
     renderer.removeStreaming();
     renderer.finalizeThinking();
   }
@@ -139,17 +154,24 @@ $('openBrowser').addEventListener('click', () => {
   renderer.setStatus('Đang mở trình duyệt Muse…');
   post('openBrowser');
 });
-$('settings').addEventListener('click', () => { $('configuration').hidden = !$('configuration').hidden; });
-$('closeConfig').addEventListener('click', () => { $('configuration').hidden = true; });
+$('settings').addEventListener('click', () => {
+  const nextHidden = !$('configuration').hidden;
+  $('configuration').hidden = nextHidden;
+  $('settings').setAttribute('aria-expanded', String(!nextHidden));
+});
+$('closeConfig').addEventListener('click', () => {
+  $('configuration').hidden = true;
+  $('settings').setAttribute('aria-expanded', 'false');
+});
 $('saveConfig').addEventListener('click', () => {
   const config = { ...browserConfig };
   for (const name of ['url', 'input_selector', 'send_selector', 'response_selector', 'stop_selector']) config[name] = $(name).value.trim();
   post('saveConfig', { config });
 });
 
-function recordCompletedStep(tool, ok, result) {
+function recordCompletedStep(tool, ok, result, callId = null) {
   const errorMsg = ok ? '' : summarizeToolFailure(tool, result);
-  const lastSaved = renderer.findRunningSavedStep(tool);
+  const lastSaved = renderer.findRunningSavedStep(tool, callId);
   if (lastSaved) {
     lastSaved.status = ok ? 'ok' : 'fail';
     lastSaved.errorMsg = errorMsg;
@@ -182,6 +204,7 @@ const STATE_LABELS = {
 
 window.addEventListener('message', event => {
   const data = event.data;
+  if (!data || typeof data !== 'object') return;
   if (data.seq) {
     const key = data.run_id + ':' + data.seq;
     if (seenEvents.has(key)) return;
@@ -192,20 +215,33 @@ window.addEventListener('message', event => {
     case 'draft':
       if (!$('prompt').value && data.prompt) { $('prompt').value = data.prompt; composer.resizePrompt(); }
       break;
+    case 'restore_prompt':
+      if (!$('prompt').value && data.prompt) { $('prompt').value = data.prompt; composer.resizePrompt(); }
+      break;
     case 'context':
       composer.setEditorContext(data);
       break;
     case 'files':
       composer.setFiles(data.files);
       break;
-    case 'attached':
-      for (const p of (data.paths || [])) if (!attachedPaths.includes(p) && attachedPaths.length < 5) attachedPaths.push(p);
+    case 'attached': {
+      let capped = false;
+      for (const p of (data.paths || [])) {
+        if (!attachedPaths.includes(p)) {
+          if (attachedPaths.length < 5) attachedPaths.push(p);
+          else capped = true;
+        }
+      }
+      if (capped) renderer.setStatus('Tối đa 5 file đính kèm cùng lúc.');
       save();
       composer.renderChips();
       break;
+    }
     case 'recovery':
-      $('resume').hidden = !data.available;
-      if (data.available) { renderer.setStatus('Có tác vụ đã lưu. Bấm Tiếp tục để nối lại.'); $('stop').hidden = false; }
+      recoveryAvailable = Boolean(data.available);
+      $('resume').hidden = !recoveryAvailable;
+      if (recoveryAvailable) renderer.setStatus('Có tác vụ đã lưu. Bấm Tiếp tục để nối lại.');
+      setBusy(busy);
       break;
     case 'connection':
       $('connection').textContent = data.state === 'connected' ? 'Online' : 'Đang nối lại';
@@ -239,8 +275,10 @@ window.addEventListener('message', event => {
       $('openBrowser').disabled = busy;
       $('connection').textContent = 'Online';
       $('connDot').classList.add('online');
-      browserConfig = data.browser;
-      for (const name of ['url', 'input_selector', 'send_selector', 'response_selector', 'stop_selector']) $(name).value = data.browser[name] || '';
+      if (data.browser && typeof data.browser === 'object') {
+        browserConfig = data.browser;
+        for (const name of ['url', 'input_selector', 'send_selector', 'response_selector', 'stop_selector']) $(name).value = data.browser[name] || '';
+      }
       connectionState = {
         online: true,
         text: data.browser_open ? 'Đã kết nối · Chromium Muse đang mở' : 'Đã kết nối · Bấm biểu tượng trình duyệt để mở Muse',
@@ -252,8 +290,6 @@ window.addEventListener('message', event => {
       renderer.addUserMessage(data.message);
       break;
     case 'status':
-      openingBrowser = false;
-      $('openBrowser').disabled = busy;
       renderer.setStatus(data.message);
       break;
     case 'thought':
@@ -266,16 +302,16 @@ window.addEventListener('message', event => {
     case 'tool_call': {
       renderer.removeStreaming();
       const summary = summarizeToolCall(data.tool, data.message, data.args);
-      savedMessages.push({ kind: 'step', tool: data.tool, text: summary, status: 'running', detail: clipStoredDetail(data.args) });
+      savedMessages.push({ kind: 'step', tool: data.tool, callId: data.id || null, text: summary, status: 'running', detail: clipStoredDetail(data.args) });
       save();
-      renderer.addStep(summary, 'running', data.args, { tool: data.tool });
+      renderer.addStep(summary, 'running', data.args, { tool: data.tool, callId: data.id || null });
       break;
     }
     case 'tool_result': {
       const ok = Boolean(data.result?.ok);
-      recordCompletedStep(data.tool, ok, data.result);
+      recordCompletedStep(data.tool, ok, data.result, data.id || null);
       save();
-      renderer.completeRunningStep(data.tool, ok, data.result);
+      renderer.completeRunningStep(data.tool, ok, data.result, { callId: data.id || null });
       break;
     }
     case 'approval_request':
@@ -286,13 +322,23 @@ window.addEventListener('message', event => {
       renderer.addCheckpointRow(data);
       break;
     case 'undone': {
-      const row = $('messages').querySelector(`[data-undo-id="${data.id}"]`);
+      const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(data.id || '')) : String(data.id || '');
+      const row = $('messages').querySelector(`[data-undo-id="${safeId}"]`);
       if (row) {
         row.classList.add('undone');
         const btn = row.querySelector('button');
         if (btn) { btn.textContent = 'Đã hoàn tác'; btn.disabled = true; }
       }
       renderer.setStatus(`Đã hoàn tác ${data.path}.`);
+      break;
+    }
+    case 'undo_failed': {
+      const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(data.id || '')) : String(data.id || '');
+      const row = $('messages').querySelector(`[data-undo-id="${safeId}"]`);
+      if (row && !row.classList.contains('undone')) {
+        const btn = row.querySelector('button');
+        if (btn) btn.disabled = false;
+      }
       break;
     }
     case 'final':
@@ -310,10 +356,14 @@ window.addEventListener('message', event => {
       break;
     case 'done':
       renderer.expirePendingApprovals();
+      recoveryAvailable = false;
+      $('resume').hidden = true;
       setBusy(false);
       break;
     case 'clear':
       renderer.expirePendingApprovals();
+      recoveryAvailable = false;
+      $('resume').hidden = true;
       savedMessages = [];
       seenEvents.clear();
       attachedPaths = [];
@@ -358,26 +408,28 @@ window.addEventListener('message', event => {
       renderer.finalizeThinking();
       save();
       if (!data.events?.length) restoreEmptyState();
-      else renderer.scrollBottom();
+      else renderer.scrollBottom(true);
       renderer.setStatus('Đã mở lại lịch sử.');
       break;
   }
 });
 
 if (saved) {
+  if (saved.workspace) workspace = saved.workspace;
   if (saved.prompt) $('prompt').value = saved.prompt;
   if (Array.isArray(saved.attachedPaths)) attachedPaths = saved.attachedPaths.slice(0, 5);
   seenEvents = new Set(saved.seen || []);
-  for (const item of saved.messages || []) {
+  if (Array.isArray(saved.messages)) savedMessages = saved.messages.slice(-80);
+  for (const item of savedMessages) {
     if (item.kind === 'user') renderer.addUserMessage(item.text, false);
     else if (item.kind === 'ai') renderer.addAiMessage(item.text, false);
-    else if (item.kind === 'step') renderer.addStep(item.text, item.status === 'running' ? '' : (item.status || ''), item.detail, { tool: item.tool, errorMsg: item.errorMsg, thought: item.thought, scroll: false });
+    else if (item.kind === 'step') renderer.addStep(item.text, item.status === 'running' ? '' : (item.status || ''), item.detail, { tool: item.tool, callId: item.callId || null, errorMsg: item.errorMsg, thought: item.thought, scroll: false });
     else if (item.kind === 'error') renderer.addErrorMessage(item.text, item.detail, false);
   }
   renderer.finalizeThinking();
-  if (saved.messages?.length) renderer.scrollBottom();
+  if (savedMessages.length) renderer.scrollBottom(true);
 }
-composer.setMode(saved?.mode || 'agent');
+composer.setMode(saved?.mode || 'agent', { persist: false });
 composer.resizePrompt();
 composer.renderChips();
 post('ready', { viewRestored: !!saved?.messages?.length });

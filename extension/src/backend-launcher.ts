@@ -217,7 +217,7 @@ export async function ensureBackend(options: {
       const stderrLog = path.join(dataDir, 'backend.stderr.log');
       await Promise.all([rotateIfLarge(stdoutLog), rotateIfLarge(stderrLog)]);
       const parsed = new URL(origin);
-      const port = parsed.port || '8766';
+      const port = parsed.port || '80';
       const env: NodeJS.ProcessEnv = { ...process.env, ...launch.extraEnv, MUSE_AGENT_PORT: port };
       if (process.platform === 'linux' && process.env.WSL_DISTRO_NAME) {
         if (!env.DISPLAY) env.DISPLAY = ':0';

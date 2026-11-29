@@ -29,7 +29,7 @@ export function buildDiffPreview(before: string | null, after: string): string {
 export class ApprovalManager {
   private readonly previews = new Map<string, string>();
   private readonly diffPreviews = new Map<string, { path: string; before: vscode.Uri; after: vscode.Uri }>();
-  private readonly pendingApprovals = new Map<string, { resolve: (ok: boolean) => void }>();
+  private readonly pendingApprovals = new Map<string, { resolve: (ok: boolean) => void; dangerous: boolean }>();
   private readonly undoHistory = new Map<string, { id: string; path: string; target: string; before: string | null; afterHash: string }>();
 
   registerPreviewProvider(): vscode.Disposable {
@@ -45,6 +45,10 @@ export class ApprovalManager {
 
   has(approvalId: string): boolean {
     return this.pendingApprovals.has(approvalId);
+  }
+
+  isDangerous(approvalId: string): boolean {
+    return Boolean(this.pendingApprovals.get(approvalId)?.dangerous);
   }
 
   resolve(approvalId: string, approved: boolean): boolean {
@@ -73,7 +77,7 @@ export class ApprovalManager {
         created: change.before === null,
         preview: buildDiffPreview(change.before, change.after),
       });
-      return await new Promise<boolean>(resolve => { this.pendingApprovals.set(id, { resolve }); });
+      return await new Promise<boolean>(resolve => { this.pendingApprovals.set(id, { resolve, dangerous: false }); });
     }
     await vscode.commands.executeCommand('vscode.diff', before, after, `Muse Agent: ${change.path}`, { preview: true });
     const answer = await vscode.window.showInformationMessage(
@@ -101,7 +105,7 @@ export class ApprovalManager {
         timeout: action.timeout,
         ...(danger ? { warning: danger } : {}),
       });
-      return await new Promise<boolean>(resolve => { this.pendingApprovals.set(id, { resolve }); });
+      return await new Promise<boolean>(resolve => { this.pendingApprovals.set(id, { resolve, dangerous: Boolean(danger) }); });
     }
     const answer = await vscode.window.showWarningMessage(
       'Muse Agent muốn chạy lệnh trên máy bạn',

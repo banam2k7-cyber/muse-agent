@@ -140,8 +140,20 @@
       if (empty) empty.remove();
     }
 
-    function scrollBottom() {
-      $('messages').scrollTop = $('messages').scrollHeight;
+    function scrollBottom(force = false) {
+      const box = $('messages');
+      if (force || (box.scrollHeight - box.scrollTop - box.clientHeight <= 48)) {
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    function pruneOldDomTurns() {
+      const box = $('messages');
+      while (box.children.length > 160) {
+        const first = box.firstElementChild;
+        if (!first || first === streamingEl || (activeThinking && first === activeThinking.el) || first.matches('.approval-card:not(.resolved)')) break;
+        first.remove();
+      }
     }
 
     function setStatus(text) {
@@ -149,6 +161,8 @@
       const el = $('statusLine');
       el.textContent = msg;
       el.title = msg;
+      const ann = $('liveAnnouncer');
+      if (ann && msg) ann.textContent = msg;
     }
 
     function removeStreaming() {
@@ -168,7 +182,7 @@
       streamingEl.replaceChildren();
       const live = document.createElement('div');
       live.className = 'stream-preview';
-      renderMarkdown(live, cleanPreview);
+      renderMarkdown(live, cleanPreview, true);
       const cursor = document.createElement('span');
       cursor.className = 'stream-cursor';
       const lastBlock = live.lastElementChild;
@@ -261,8 +275,14 @@
       return activeThinking;
     }
 
-    function findRunningStep(box, tool) {
+    function findRunningStep(box, tool, callId = null) {
       if (!box?.steps?.length) return null;
+      if (callId) {
+        for (let i = 0; i < box.steps.length; i++) {
+          const s = box.steps[i];
+          if (s.status === 'running' && s.callId === callId) return s;
+        }
+      }
       for (let i = 0; i < box.steps.length; i++) {
         const s = box.steps[i];
         if (s.status === 'running' && (!tool || s.tool === tool)) return s;
@@ -270,12 +290,18 @@
       return null;
     }
 
-    function findRunningSavedStep(tool) {
+    function findRunningSavedStep(tool, callId = null) {
       const savedMessages = getSavedMessages();
       let startIdx = savedMessages.length;
       for (let i = savedMessages.length - 1; i >= 0; i--) {
         if (savedMessages[i].kind === 'user' || savedMessages[i].kind === 'ai') break;
         startIdx = i;
+      }
+      if (callId) {
+        for (let i = startIdx; i < savedMessages.length; i++) {
+          const item = savedMessages[i];
+          if (item.kind === 'step' && item.status === 'running' && item.callId === callId) return item;
+        }
       }
       for (let i = startIdx; i < savedMessages.length; i++) {
         const item = savedMessages[i];
@@ -284,19 +310,21 @@
       return null;
     }
 
-    function buildStepErrorCard(errorMsg) {
+    function buildStepErrorCard(errorMsg, promptText) {
       const errCard = document.createElement('div');
       errCard.className = 'step-error-card';
       const msgEl = document.createElement('span');
       msgEl.className = 'step-error-msg';
       msgEl.textContent = errorMsg;
       errCard.append(msgEl);
-      if (getLastPrompt()) {
+      const targetPrompt = promptText || getLastPrompt();
+      if (targetPrompt) {
         const retry = document.createElement('button');
         retry.type = 'button';
-        retry.className = 'btn-secondary step-retry-btn';
+        retry.className = 'btn-secondary step-retry-btn retry-btn';
         retry.textContent = 'Thử lại';
-        retry.addEventListener('click', retryWithPrompt);
+        retry.disabled = getBusy();
+        retry.addEventListener('click', () => retryWithPrompt(targetPrompt));
         errCard.append(retry);
       }
       return errCard;
@@ -343,7 +371,7 @@
         item.append(errCard);
       }
 
-      const handle = { item, row, iconWrap, label, errCard, detailToggle: null, detailPre: null, tool: meta.tool || null, status, detail };
+      const handle = { item, row, iconWrap, label, errCard, detailToggle: null, detailPre: null, tool: meta.tool || null, callId: meta.callId || null, status, detail };
       if (detail !== undefined && detail !== null && detail !== '') {
         attachStepDetail(handle, detail);
       }
@@ -354,9 +382,9 @@
       return handle;
     }
 
-    function completeRunningStep(tool, ok, result, { scroll = true } = {}) {
+    function completeRunningStep(tool, ok, result, { scroll = true, callId = null } = {}) {
       const box = activeThinking;
-      const target = findRunningStep(box, tool);
+      const target = findRunningStep(box, tool, callId);
       const errorMsg = ok ? '' : summarizeToolFailure(tool, result);
       if (target) {
         target.status = ok ? 'ok' : 'fail';
@@ -364,7 +392,7 @@
         target.iconWrap.replaceChildren(makeStepIcon(target.status));
         if (!ok) {
           if (target.errCard) target.errCard.remove();
-          target.errCard = buildStepErrorCard(errorMsg);
+          target.errCard = buildStepErrorCard(errorMsg, getLastPrompt());
           if (target.detailPre) target.item.insertBefore(target.errCard, target.detailPre);
           else target.item.append(target.errCard);
         }
@@ -376,7 +404,7 @@
         return true;
       }
       const summary = ok ? `${tool || 'Công cụ'} hoàn tất` : `${tool || 'Công cụ'} thất bại`;
-      addStep(summary, ok ? 'ok' : 'fail', result, { tool, errorMsg, scroll });
+      addStep(summary, ok ? 'ok' : 'fail', result, { tool, callId, errorMsg, scroll });
       return false;
     }
 
@@ -412,7 +440,8 @@
       bubble.textContent = text || '';
       wrap.append(bubble);
       $('messages').append(wrap);
-      if (persist) scrollBottom();
+      pruneOldDomTurns();
+      if (persist) scrollBottom(true);
     }
 
     function addAiMessage(text, persist = true) {
@@ -424,13 +453,15 @@
       wrap.className = 'msg msg-ai';
       renderMarkdown(wrap, text || '');
       $('messages').append(wrap);
+      pruneOldDomTurns();
       if (persist) scrollBottom();
     }
 
     function addErrorMessage(text, detail, persist = true) {
       clearEmpty();
       removeStreaming();
-      if (persist) { getSavedMessages().push({ kind: 'error', text, detail: clipStoredDetail(detail) }); save(); }
+      const promptSnapshot = getLastPrompt();
+      if (persist) { getSavedMessages().push({ kind: 'error', text, detail: clipStoredDetail(detail), prompt: promptSnapshot }); save(); }
       const card = document.createElement('article');
       card.className = 'error-inline';
       const left = document.createElement('div');
@@ -443,15 +474,17 @@
         left.append(toggle, pre);
       }
       card.append(left);
-      if (getLastPrompt()) {
+      if (promptSnapshot) {
         const retry = document.createElement('button');
         retry.type = 'button';
-        retry.className = 'btn-secondary';
+        retry.className = 'btn-secondary retry-btn';
         retry.textContent = 'Thử lại';
-        retry.addEventListener('click', retryWithPrompt);
+        retry.disabled = getBusy();
+        retry.addEventListener('click', () => retryWithPrompt(promptSnapshot));
         card.append(retry);
       }
       $('messages').append(card);
+      pruneOldDomTurns();
       if (persist) scrollBottom();
     }
 
@@ -462,9 +495,19 @@
       card.className = 'approval-card';
       const title = document.createElement('div');
       title.className = 'approval-title';
-      title.textContent = data.kind === 'write'
+      const titleText = document.createElement('span');
+      titleText.textContent = data.kind === 'write'
         ? (data.created ? `Tạo file mới: ${data.path}` : `Sửa file: ${data.path}`)
         : 'Chạy lệnh terminal';
+      title.append(titleText);
+      if (data.kind === 'write') {
+        const diffBtn = document.createElement('button');
+        diffBtn.type = 'button';
+        diffBtn.className = 'btn-ghost';
+        diffBtn.textContent = 'Xem Diff';
+        diffBtn.addEventListener('click', () => post('openDiff', { diffId: data.id }));
+        title.append(diffBtn);
+      }
       card.append(title);
       if (data.kind === 'write' && data.preview) {
         card.append(buildCodeCard('diff', data.preview));
@@ -494,7 +537,7 @@
       };
       const acceptBtn = document.createElement('button');
       acceptBtn.type = 'button';
-      acceptBtn.className = 'btn-primary';
+      acceptBtn.className = data.warning ? 'btn-danger' : 'btn-primary';
       acceptBtn.textContent = data.kind === 'write' ? 'Chấp nhận' : 'Chạy lệnh';
       acceptBtn.addEventListener('click', () => resolveCard(true));
       const rejectBtn = document.createElement('button');
@@ -511,14 +554,6 @@
         turboBtn.title = 'Chấp nhận bước này và tự động duyệt các bước an toàn còn lại trong lượt chạy này';
         turboBtn.addEventListener('click', () => resolveCard(true, true));
         actions.append(turboBtn);
-      }
-      if (data.kind === 'write') {
-        const diffBtn = document.createElement('button');
-        diffBtn.type = 'button';
-        diffBtn.className = 'btn-ghost';
-        diffBtn.textContent = 'Xem Diff';
-        diffBtn.addEventListener('click', () => post('openDiff', { diffId: data.id }));
-        actions.append(diffBtn);
       }
       card.append(actions);
       $('messages').append(card);

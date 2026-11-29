@@ -105,3 +105,23 @@ test('edit_file: unique patch, replace_all, ambiguity/stale-hash/approval guards
   assert.equal(denied.denied, true);
   assert.equal(await fs.readFile(path.join(root, 'app.js'), 'utf8'), 'let a = 1;\nlet b = 20;\nlet c = a + b;\n');
 });
+
+test('intra-workspace symlink/junction to .env or .git is blocked by resolve()', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-symlink-'));
+  await fs.mkdir(path.join(root, '.git'), { recursive: true });
+  await fs.writeFile(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+  await fs.writeFile(path.join(root, '.env'), 'SECRET=123\n', 'utf8');
+  try {
+    await fs.symlink(path.join(root, '.git'), path.join(root, 'git-link'), 'junction');
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+      t.skip('Unprivileged symlink/junction creation not permitted');
+      return;
+    }
+    throw err;
+  }
+  const tools = new WorkspaceTools(root, {});
+  const res = await tools.execute('read_file', { path: 'git-link/HEAD' });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /bí mật|hệ thống|bị loại/i);
+});

@@ -304,12 +304,18 @@ export class RunManager {
     return runId;
   }
 
-  attach(runId: string, clientId: string, workspace: string, owner: string): RunRecord {
+  attach(runId: string, clientId: string, workspace: string, owner: string, after = 0): RunRecord {
     const row = this.store.run(runId);
     if (!row || row.client_id !== clientId || row.workspace !== normalizeWorkspace(workspace)) {
       throw new Error('Tác vụ không thuộc client/workspace này');
     }
+    if (after > row.seq) {
+      throw new Error('Cursor vượt sự kiện đã lưu');
+    }
     const rt = this.runtime(runId);
+    if (rt.owner && rt.owner !== owner) {
+      throw new Error('Tác vụ đang có một executor khác kết nối');
+    }
     rt.owner = owner;
     rt.connected.set();
     rt.changed.set();
@@ -334,8 +340,13 @@ export class RunManager {
       this.state(runId, 'reconnecting', 'Đợi extension kết nối lại; chưa gửi thêm công cụ.');
       const ok = await rt.connected.wait(this.graceMs, signal);
       if (!ok) {
-        this.state(runId, 'paused', 'Mất kết nối quá 90 giây. Bấm Tiếp tục để nối lại tác vụ.');
-        await rt.connected.wait(undefined, signal);
+        const graceSecs = Math.round(this.graceMs / 1000);
+        this.state(runId, 'paused', `Mất kết nối quá ${graceSecs} giây. Bấm Tiếp tục để nối lại tác vụ.`);
+        const maxPauseMs = Number(process.env.MUSE_MAX_PAUSE_MS || 1800000);
+        const resumed = await rt.connected.wait(maxPauseMs, signal);
+        if (!resumed) {
+          throw new Error('Tác vụ đã tạm dừng quá lâu do mất kết nối với extension.');
+        }
       }
     }
   }
@@ -347,6 +358,10 @@ export class RunManager {
   accept(runId: string, owner: string, message: Record<string, unknown>): Record<string, unknown> {
     const rt = this.runtime(runId);
     if (rt.owner !== owner) throw new Error('Executor lease không còn hợp lệ');
+    const runRow = this.store.run(runId);
+    if (!runRow || TERMINAL_STATES.has(runRow.status)) {
+      throw new Error('Tác vụ đã kết thúc');
+    }
     const row = this.store.getToolCall(String(message.id || ''), runId);
     if (!row || JSON.parse(row.data).fingerprint !== message.fingerprint) {
       throw new Error('Tool ID/fingerprint không khớp');
@@ -359,7 +374,7 @@ export class RunManager {
       if (message.phase !== 'awaiting_approval' && message.phase !== 'executing_tool') {
         throw new Error('Trạng thái công cụ không hợp lệ');
       }
-      this.state(runId, message.phase);
+      if (!row.result) this.state(runId, message.phase);
     } else if (kind === 'tool_result') {
       const result = message.result as Record<string, unknown> | undefined;
       if (!result || typeof result !== 'object' || Array.isArray(result) || typeof result.ok !== 'boolean') {
@@ -372,8 +387,9 @@ export class RunManager {
       if (row.result && row.result !== encoded) {
         throw new Error('Tool ID đã có kết quả khác; không ghi đè');
       }
+      const wasComplete = Boolean(row.result);
       this.store.completeToolCall(row.id, encoded);
-      rt.result.set();
+      if (!wasComplete) rt.result.set();
     }
     return {
       type: 'ack',
@@ -392,8 +408,9 @@ export class RunManager {
     } else {
       const row = this.store.run(runId);
       if (row && !TERMINAL_STATES.has(row.status)) {
-        this.state(runId, this.closing ? 'needs_reconciliation' : 'cancelled');
-        this.emit(runId, { type: 'done', state: 'cancelled' });
+        const finalState = this.closing ? 'needs_reconciliation' : 'cancelled';
+        this.state(runId, finalState);
+        this.emit(runId, { type: 'done', state: finalState });
       }
     }
   }
@@ -425,7 +442,7 @@ export class RunManager {
         let action: Action;
         if (provider === this.browser) {
           action = await this.browser.generate(this.store.history(sessionId), step, requestId, progress, start.mode, rt.aborter.signal);
-          this.store.thread(sessionId, this.browser.page?.url() || '', this.browser.cursor);
+          this.store.thread(sessionId, this.browser.page?.url() || '', this.browser.cursor, this.browser.promptMode);
         } else {
           action = await provider.generate(this.store.history(sessionId), step, requestId, progress, start.mode, rt.aborter.signal);
           action.request_id = requestId;
@@ -478,6 +495,7 @@ export class RunManager {
           let deadline = performance.now() + 600000;
           let result: Record<string, unknown>;
           while (true) {
+            rt.result.clear();
             const row = this.store.getToolCall(call.id);
             if (row?.result) {
               result = JSON.parse(row.result) as Record<string, unknown>;
@@ -529,7 +547,9 @@ export class RunManager {
         });
       }
     } finally {
-      if (browserStarted) await this.browser.endRun(wasCancelled);
+      if (browserStarted) {
+        try { await this.browser.endRun(wasCancelled); } catch { /* ignore cleanup failure */ }
+      }
       const finalStatus = this.store.run(runId)?.status || 'failed';
       this.emit(runId, { type: 'done', state: finalStatus });
       if (rt.owner === null) this.live.delete(runId);

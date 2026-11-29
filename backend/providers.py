@@ -10,7 +10,6 @@ from .config import Settings
 from .protocol import (
     Action,
     MODE_RANK,
-    SYSTEM_PROMPT,
     build_mode_upgrade_prompt,
     build_system_prompt,
     extract_partial_final_message,
@@ -203,6 +202,12 @@ class BrowserProvider:
                 except Exception:
                     await self.close()
             if not self.context:
+                if self.playwright:
+                    pw, self.playwright = self.playwright, None
+                    try:
+                        await pw.stop()
+                    except Exception:
+                        pass
                 from playwright.async_api import async_playwright
                 self.playwright = await async_playwright().start()
                 try:
@@ -258,17 +263,21 @@ class BrowserProvider:
             usable = usable and self.page.url == saved
             self.cursor = (session or {}).get('context_cursor', 0) if usable else 0
             self.bootstrap = not usable
-            if self.bootstrap:
-                self.prompt_mode = None
+            self.prompt_mode = ((session or {}).get('prompt_mode') or 'chat') if usable else None
         except BaseException:
             self.busy = False
             raise
 
     async def end_run(self, cancelled=False):
-        if cancelled and self.page and not self.page.is_closed():
-            await self.page.close()
-            self.page = None
-        self.busy = False
+        try:
+            if cancelled and self.page and not self.page.is_closed():
+                await self.page.close()
+        except Exception:
+            pass
+        finally:
+            if cancelled:
+                self.page = None
+            self.busy = False
 
     async def probe(self):
         if self.busy:
@@ -374,9 +383,13 @@ class BrowserProvider:
         ack_deadline = time.monotonic() + min(20, config.timeout_seconds)
         ack = False
         while time.monotonic() < ack_deadline:
-            ack = await self.page.locator('[data-message-role="user"]').filter(has_text=marker).count() > 0
-            if ack:
-                break
+            try:
+                ack = await self.page.locator('[data-message-role="user"]').filter(has_text=marker).count() > 0
+                if ack:
+                    break
+            except Exception as exc:
+                if not any(t in str(exc).lower() for t in ('context was destroyed', 'navigation')):
+                    raise DeliveryUnknown('Mất ngữ cảnh trang Muse sau khi gửi; không tự gửi lại.') from exc
             await asyncio.sleep(.08)
         if not ack:
             raise DeliveryUnknown('Không thấy xác nhận prompt trong hội thoại Muse. Trạng thái gửi chưa rõ; không tự gửi lại.')
@@ -391,10 +404,17 @@ class BrowserProvider:
         snapshot = {'texts': [], 'hasStop': False, 'revision': -1}
         last_snapshot = 0
         while time.monotonic() < deadline:
-            observed = await self.page.evaluate('window.__bridgeRevision')
-            if observed != revision or time.monotonic()-last_snapshot >= .35:
-                snapshot = await self.page.evaluate(_SNAPSHOT_JS, [config.response_selector, request_id, mode, config.stop_selector])
-                last_snapshot = time.monotonic()
+            try:
+                observed = await self.page.evaluate('window.__bridgeRevision')
+                if observed != revision or time.monotonic()-last_snapshot >= .35:
+                    snapshot = await self.page.evaluate(_SNAPSHOT_JS, [config.response_selector, request_id, mode, config.stop_selector])
+                    last_snapshot = time.monotonic()
+                revision = observed
+            except Exception as exc:
+                if any(t in str(exc).lower() for t in ('context was destroyed', 'navigation')):
+                    await asyncio.sleep(.15)
+                    continue
+                raise DeliveryUnknown('Mất kết nối trang Muse khi đang chờ câu trả lời; không tự gửi lại.') from exc
             # Observer filters redundant reads; polling still catches missed mutations/visibility changes.
             candidates = snapshot['texts']
             matching = [item for item in candidates if request_id in item['text']]
@@ -438,19 +458,20 @@ class BrowserProvider:
                               'assistant_message_id': picked.get('id') if picked else None,
                               'full_text': full_text,
                               **({'thought': thought_text[:4000]} if thought_text else {})}
-            revision = observed
             await asyncio.sleep(.08 if revision else .15)
         raise DeliveryUnknown('Muse đã nhận prompt nhưng chưa có câu trả lời hoàn chỉnh. Kiểm tra hội thoại; không tự gửi lại.')
 
     async def close(self):
-        context, self.context, self.page = self.context, None, None
-        if context:
-            try:
-                await context.close()
-            except Exception:
-                pass
-        if self.playwright:
-            try:
-                await self.playwright.stop()
-            finally:
-                self.playwright = None
+        async with self._open_lock:
+            context, self.context, self.page = self.context, None, None
+            if context:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if self.playwright:
+                pw, self.playwright = self.playwright, None
+                try:
+                    await pw.stop()
+                except Exception:
+                    pass

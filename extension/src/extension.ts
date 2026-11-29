@@ -15,6 +15,7 @@ let view: vscode.WebviewView | undefined, running: AgentConnection | undefined;
 let currentRoot = '', sessionId: string | undefined;
 let provider: Provider = 'browser';
 let runAutoApprove = false;
+let starting = false;
 let currentRunMode: AgentMode = 'agent';
 let extensionContext: vscode.ExtensionContext, output: vscode.OutputChannel;
 let checkpointWrites = Promise.resolve();
@@ -26,8 +27,9 @@ function send(event: unknown) { return view?.webview.postMessage(event); }
 function recoveryKey() { return 'recovery:' + sha256(path.resolve(currentRoot).toLowerCase()); }
 function remember(value: AgentStart | undefined) {
   const key = recoveryKey();
-  checkpointWrites = checkpointWrites.then(() => extensionContext.globalState.update(key, value));
-  return checkpointWrites;
+  const next = checkpointWrites.then(() => extensionContext.globalState.update(key, value));
+  checkpointWrites = next.catch(() => {});
+  return next;
 }
 
 async function ensureLocalBackend() {
@@ -66,8 +68,12 @@ async function connect(start: AgentStart, autoApprove = false) {
     onError: error => send({ type: 'error', message: error.message }),
     onDone: ({ terminal }) => {
       if (running === connection) { running = undefined; runAutoApprove = false; }
-      if (terminal) remember(undefined);
-      else send({ type: 'recovery', available: true });
+      if (terminal) {
+        void remember(undefined).catch(() => {});
+        send({ type: 'recovery', available: false });
+      } else {
+        send({ type: 'recovery', available: true });
+      }
       send({ type: 'busy', value: false });
     },
   });
@@ -121,8 +127,9 @@ function scheduleContextPush() {
 }
 
 export function createTools(root: string, overrides: ToolAdapter = {}) {
+  const normalizeCmp = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
   const document = (target: string) => vscode.workspace.textDocuments.find(
-    doc => doc.uri.scheme === 'file' && path.resolve(doc.uri.fsPath).toLowerCase() === path.resolve(target).toLowerCase(),
+    doc => doc.uri.scheme === 'file' && normalizeCmp(doc.uri.fsPath) === normalizeCmp(target),
   );
   const tools = new WorkspaceTools(root, {
     read: async target => (await vscode.workspace.openTextDocument(vscode.Uri.file(target))).getText(),
@@ -186,7 +193,8 @@ async function initializeView(webviewView: vscode.WebviewView) {
     setProvider: next => { provider = next; },
     getCurrentRunMode: () => currentRunMode,
     setRunAutoApprove: value => { runAutoApprove = value; },
-    isRunning: () => Boolean(running),
+    setStarting: value => { starting = value; },
+    isRunning: () => Boolean(running || starting),
     reconnectRunning: () => running?.reconnect(),
     stopRunning: () => running?.stop(),
     connect,
@@ -195,20 +203,32 @@ async function initializeView(webviewView: vscode.WebviewView) {
     pushContext,
     api,
   });
-  webviewView.onDidDispose(() => {
-    if (contextTimer) { clearTimeout(contextTimer); contextTimer = undefined; }
-    if (view === webviewView) { runAutoApprove = false; approvals.cancelPending(); running?.detach(); view = undefined; }
-  });
-  webview.onDidReceiveMessage(message => handle(message).catch(error => {
+  let disposeSub: vscode.Disposable | undefined;
+  const messageSub = webview.onDidReceiveMessage(message => handle(message).catch(error => {
     send({ type: 'error', message: error.message });
-    if (!running) send({ type: 'busy', value: false });
+    if (!running && !starting) send({ type: 'busy', value: false });
   }));
+  disposeSub = webviewView.onDidDispose(() => {
+    if (contextTimer) { clearTimeout(contextTimer); contextTimer = undefined; }
+    messageSub.dispose();
+    disposeSub?.dispose();
+    if (view === webviewView) { runAutoApprove = false; starting = false; approvals.cancelPending(); running?.detach(); view = undefined; }
+  });
 }
 
 export function activate(context: vscode.ExtensionContext) {
   extensionContext = context;
   output = vscode.window.createOutputChannel('Muse Agent');
   context.subscriptions.push(output);
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    if (!currentRoot) return;
+    const folders = vscode.workspace.workspaceFolders || [];
+    const cmp = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+    if (!folders.some(f => f.uri.scheme === 'file' && cmp(f.uri.fsPath) === cmp(currentRoot))) {
+      currentRoot = '';
+      sessionId = undefined;
+    }
+  }));
   context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => scheduleContextPush()));
   context.subscriptions.push(vscode.window.onDidChangeTextEditorSelection(() => scheduleContextPush()));
   context.subscriptions.push(vscode.languages.onDidChangeDiagnostics(() => scheduleContextPush()));

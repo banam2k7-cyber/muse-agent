@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{CSP}}; script-src 'nonce-{{NONCE}}';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src {{CSP}}; script-src 'nonce-{{NONCE}}';">
   <link rel="stylesheet" href="{{CSS}}">
   <title>Muse Agent</title>
 </head>
@@ -16,31 +16,31 @@
         <span id="connection" class="conn-label">Chưa kết nối</span>
       </div>
       <div class="header-actions">
-        <button id="openBrowser" class="icon-btn" title="Mở trình duyệt Muse" aria-label="Mở trình duyệt Muse">
+        <button id="openBrowser" type="button" class="icon-btn" title="Mở trình duyệt Muse" aria-label="Mở trình duyệt Muse">
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2a8.5 8.5 0 0 1 0 11.6M8 2.2a8.5 8.5 0 0 0 0 11.6"/></svg>
         </button>
-        <button id="refresh" class="icon-btn" title="Kết nối lại backend" aria-label="Kết nối lại backend">
+        <button id="refresh" type="button" class="icon-btn" title="Kết nối lại backend" aria-label="Kết nối lại backend">
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5M13.2 2.6v2.7h-2.7"/></svg>
         </button>
-        <button id="settings" class="icon-btn" title="Cấu hình Muse" aria-label="Cấu hình">
+        <button id="settings" type="button" class="icon-btn" title="Cấu hình Muse" aria-label="Cấu hình" aria-expanded="false" aria-controls="configuration">
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.75 3.75l1 1M11.25 11.25l1 1M12.25 3.75l-1 1M4.75 11.25l-1 1"/></svg>
         </button>
-        <button id="history" class="icon-btn" title="Lịch sử hội thoại" aria-label="Lịch sử">
+        <button id="history" type="button" class="icon-btn" title="Lịch sử hội thoại" aria-label="Lịch sử">
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.2 1.5"/></svg>
         </button>
-        <button id="new" class="icon-btn" title="Chat mới" aria-label="Chat mới">
+        <button id="new" type="button" class="icon-btn" title="Chat mới" aria-label="Chat mới">
           <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
         </button>
       </div>
     </div>
     <div id="workspace" class="workspace-strip" hidden></div>
-    <button id="resume" class="resume-banner" hidden>Tiếp tục tác vụ đã lưu</button>
+    <button id="resume" type="button" class="resume-banner" hidden>Tiếp tục tác vụ đã lưu</button>
   </header>
 
   <section id="configuration" hidden aria-label="Cấu hình bot Muse">
     <div class="config-head">
       <h2>Cấu hình Muse</h2>
-      <button id="closeConfig" class="icon-btn" title="Đóng" aria-label="Đóng cấu hình">
+      <button id="closeConfig" type="button" class="icon-btn" title="Đóng" aria-label="Đóng cấu hình">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
       </button>
     </div>
@@ -51,13 +51,14 @@
     <label>CSS selector câu trả lời<input id="response_selector"></label>
     <label>CSS selector nút dừng (nếu có)<input id="stop_selector"></label>
     <div class="config-actions">
-      <button id="saveConfig" class="btn-primary">Lưu cấu hình</button>
-      <button id="probe" class="btn-secondary">Kiểm tra selector</button>
+      <button id="saveConfig" type="button" class="btn-primary">Lưu cấu hình</button>
+      <button id="probe" type="button" class="btn-secondary">Kiểm tra selector</button>
     </div>
     <pre id="probeResult" aria-live="polite"></pre>
   </section>
 
-  <main id="messages" aria-live="polite" aria-label="Hội thoại">
+  <div id="liveAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <main id="messages" aria-label="Hội thoại">
     <div class="empty-state">
       <h1 class="empty-headline">Hỏi Muse bất cứ điều gì về code của bạn</h1>
       <div class="suggestions" aria-label="Gợi ý nhanh">

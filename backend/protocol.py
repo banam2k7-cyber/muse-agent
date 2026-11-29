@@ -18,7 +18,7 @@ class PathArgs(Arguments):
 
 
 class SearchArgs(PathArgs):
-    query: str = Field(min_length=1, max_length=1000)
+    query: str = Field(min_length=1, max_length=200)
 
 
 class WriteArgs(PathArgs):
@@ -303,6 +303,8 @@ def parse_action(raw: str, request_id: str | None = None) -> Action:
             data = json.loads(chosen.group(2))
         else:
             data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("Action phải là JSON object")
         if request_id and (data.get('request_id') != request_id or data.get('protocol_version') != 2):
             raise ValueError('Câu trả lời không khớp request_id/protocol_version')
         return Action.model_validate(data).check()

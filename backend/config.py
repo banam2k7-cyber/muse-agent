@@ -2,6 +2,9 @@
 import json
 import os
 import secrets
+import sys
+import threading
+import uuid
 from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
@@ -25,15 +28,31 @@ class BrowserSettings(BaseModel):
         return value
 
 
+def default_data_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "MuseAgent"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "MuseAgent"
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "MuseAgent"
+
+
 class Settings:
     def __init__(self, data_dir: Path | None = None):
-        default = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share")) / "MuseAgent"
-        self.data_dir = data_dir or Path(os.environ.get("MUSE_AGENT_DATA_DIR", default))
+        env_dir = os.environ.get("MUSE_AGENT_DATA_DIR")
+        self.data_dir = data_dir or (Path(env_dir) if env_dir else default_data_dir())
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
         self.token_path = self.data_dir / "auth-token"
         if not self.token_path.exists():
-            with self.token_path.open("x", encoding="utf-8") as file:
-                file.write(secrets.token_urlsafe(32))
+            try:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                fd = os.open(str(self.token_path), flags, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as file:
+                    file.write(secrets.token_urlsafe(32))
+            except FileExistsError:
+                pass
         self.token = self.token_path.read_text(encoding="utf-8").strip()
         if len(self.token) < 32:
             raise ValueError("Token local không hợp lệ; cần ít nhất 32 ký tự")
@@ -41,7 +60,11 @@ class Settings:
         self.browser = BrowserSettings.model_validate_json(self.browser_path.read_text("utf-8")) if self.browser_path.exists() else BrowserSettings()
 
     def save_browser(self, settings: BrowserSettings) -> None:
-        tmp = self.browser_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(settings.model_dump(), ensure_ascii=False, indent=2), "utf-8")
-        tmp.replace(self.browser_path)
-        self.browser = settings
+        with self._lock:
+            tmp = self.browser_path.with_name(f"browser.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+            with tmp.open("w", encoding="utf-8") as handle:
+                handle.write(json.dumps(settings.model_dump(), ensure_ascii=False, indent=2))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, self.browser_path)
+            self.browser = settings

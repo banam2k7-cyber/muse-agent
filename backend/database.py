@@ -1,9 +1,14 @@
 import json
+import os
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+def normalize_workspace(workspace: str) -> str:
+    return os.path.normcase(os.path.realpath(workspace))
 
 
 class Database:
@@ -34,22 +39,23 @@ class Database:
             status TEXT NOT NULL DEFAULT 'prepared', result TEXT);
         """)
         columns = {row['name'] for row in self.conn.execute('PRAGMA table_info(sessions)')}
-        for name, declaration in [('browser_url', 'TEXT'), ('context_cursor', 'INTEGER NOT NULL DEFAULT 0')]:
+        for name, declaration in [('browser_url', 'TEXT'), ('context_cursor', 'INTEGER NOT NULL DEFAULT 0'), ('prompt_mode', 'TEXT')]:
             if name not in columns:
                 self.conn.execute(f'ALTER TABLE sessions ADD COLUMN {name} {declaration}')
         self.conn.commit()
 
     def session(self, workspace: str, title: str, provider: str, session_id: str | None = None) -> str:
         now = datetime.now(timezone.utc).isoformat()
+        norm_ws = normalize_workspace(workspace)
         with self._lock:
             if session_id:
                 row = self.conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
-                if not row or row["workspace"] != workspace or row["provider"] != provider:
+                if not row or normalize_workspace(row["workspace"]) != norm_ws or row["provider"] != provider:
                     raise ValueError("Phiên không thuộc workspace hoặc provider hiện tại")
                 self.conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
             else:
                 session_id = str(uuid.uuid4())
-                self.conn.execute("INSERT INTO sessions (id,workspace,title,provider,created_at,updated_at) VALUES (?,?,?,?,?,?)", (session_id, workspace, title[:100], provider, now, now))
+                self.conn.execute("INSERT INTO sessions (id,workspace,title,provider,created_at,updated_at) VALUES (?,?,?,?,?,?)", (session_id, norm_ws, title[:100], provider, now, now))
             self.conn.commit()
         return session_id
 
@@ -66,9 +72,10 @@ class Database:
         return [{"id": row['id'], "role": row["role"], "data": json.loads(row["data"]), "created_at": row["created_at"]} for row in reversed(rows)]
 
     def sessions(self, workspace: str) -> list[dict]:
+        norm_ws = normalize_workspace(workspace)
         with self._lock:
-            rows = self.conn.execute("SELECT * FROM sessions WHERE workspace=? ORDER BY updated_at DESC LIMIT 50", (workspace,)).fetchall()
-        return [dict(row) for row in rows]
+            rows = self.conn.execute("SELECT * FROM sessions ORDER BY updated_at DESC").fetchall()
+        return [dict(row) for row in rows if normalize_workspace(row["workspace"]) == norm_ws][:50]
 
     def get_session(self, session_id: str):
         with self._lock:
@@ -103,9 +110,12 @@ class Database:
             self.conn.execute('UPDATE runs SET status=? WHERE id=?', (status, run_id))
             self.conn.commit()
 
-    def thread(self, session_id, url, cursor):
+    def thread(self, session_id, url, cursor, prompt_mode=None):
         with self._lock:
-            self.conn.execute('UPDATE sessions SET browser_url=?,context_cursor=? WHERE id=?', (url, cursor, session_id))
+            if prompt_mode is not None:
+                self.conn.execute('UPDATE sessions SET browser_url=?,context_cursor=?,prompt_mode=? WHERE id=?', (url, cursor, prompt_mode, session_id))
+            else:
+                self.conn.execute('UPDATE sessions SET browser_url=?,context_cursor=? WHERE id=?', (url, cursor, session_id))
             self.conn.commit()
 
     def active_run_count(self) -> int:
@@ -123,9 +133,13 @@ class Database:
         return dict(row) if row else None
 
     def active_workspace_run(self, workspace: str) -> dict | None:
+        norm_ws = normalize_workspace(workspace)
         with self._lock:
-            row = self.conn.execute("SELECT id FROM runs WHERE workspace=? AND status NOT IN ('completed','cancelled','failed','needs_reconciliation')", (workspace,)).fetchone()
-        return dict(row) if row else None
+            rows = self.conn.execute("SELECT id, workspace FROM runs WHERE status NOT IN ('completed','cancelled','failed','needs_reconciliation')").fetchall()
+        for row in rows:
+            if normalize_workspace(row["workspace"]) == norm_ws:
+                return {"id": row["id"]}
+        return None
 
     def create_run(self, run_id: str, client_id: str, submission_id: str, session_id: str, workspace: str, start_data_json: str, created_at: str) -> None:
         with self._lock:

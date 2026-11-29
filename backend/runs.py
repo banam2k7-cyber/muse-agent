@@ -89,10 +89,12 @@ class RunManager:
         self.runtime(run_id).task = asyncio.create_task(self.run(run_id, start))
         return run_id
 
-    def attach(self, run_id, client_id, workspace, owner):
+    def attach(self, run_id, client_id, workspace, owner, after=0):
         row = self.db.run(run_id)
         if not row or row['client_id'] != client_id or row['workspace'] != os.path.normcase(os.path.realpath(workspace)):
             raise ValueError('Tác vụ không thuộc client/workspace này')
+        if after > row['seq']:
+            raise ValueError('Cursor vượt sự kiện đã lưu')
         rt = self.runtime(run_id)
         if rt.owner and rt.owner != owner:
             raise ValueError('Tác vụ đã có một executor kết nối; đóng kết nối cũ trước')
@@ -116,8 +118,12 @@ class RunManager:
             try:
                 await asyncio.wait_for(rt.connected.wait(), self.grace)
             except asyncio.TimeoutError:
-                self.state(run_id, 'paused', 'Mất kết nối quá 90 giây. Bấm Tiếp tục để nối lại tác vụ.')
-                await rt.connected.wait()
+                self.state(run_id, 'paused', f'Mất kết nối quá {int(round(self.grace))} giây. Bấm Tiếp tục để nối lại tác vụ.')
+                max_pause = float(os.environ.get('MUSE_MAX_PAUSE_SECONDS', '1800'))
+                try:
+                    await asyncio.wait_for(rt.connected.wait(), max_pause)
+                except asyncio.TimeoutError as exc:
+                    raise TimeoutError('Tác vụ đã tạm dừng quá lâu do mất kết nối với extension.') from exc
 
     def tool(self, run_id):
         return self.db.pending_tool_call(run_id)
@@ -126,6 +132,9 @@ class RunManager:
         rt = self.runtime(run_id)
         if rt.owner != owner:
             raise ValueError('Executor lease không còn hợp lệ')
+        run_row = self.db.run(run_id)
+        if not run_row or run_row['status'] in TERMINAL:
+            raise ValueError('Tác vụ đã kết thúc')
         row = self.db.get_tool_call(message.get('id'), run_id)
         if not row or json.loads(row['data'])['fingerprint'] != message.get('fingerprint'):
             raise ValueError('Tool ID/fingerprint không khớp')
@@ -137,7 +146,8 @@ class RunManager:
         elif kind == 'tool_phase':
             if message.get('phase') not in {'awaiting_approval', 'executing_tool'}:
                 raise ValueError('Trạng thái công cụ không hợp lệ')
-            self.state(run_id, message['phase'])
+            if not row['result']:
+                self.state(run_id, message['phase'])
         elif kind == 'tool_result':
             result = message.get('result')
             if not isinstance(result, dict) or type(result.get('ok')) is not bool:
@@ -145,8 +155,10 @@ class RunManager:
             encoded = json.dumps(result, sort_keys=True, ensure_ascii=False)
             if row['result'] and row['result'] != encoded:
                 raise ValueError('Tool ID đã có kết quả khác; không ghi đè')
+            was_complete = bool(row['result'])
             self.db.complete_tool_call(row['id'], encoded)
-            rt.result.set()
+            if not was_complete:
+                rt.result.set()
         return {'type': 'ack', 'for': kind, 'id': row['id'], 'fingerprint': message['fingerprint'],
                 'previously_started': row['status'] == 'started'}
 
@@ -156,9 +168,12 @@ class RunManager:
             rt.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await rt.task
-        elif self.db.run(run_id)['status'] not in TERMINAL:
-            self.state(run_id, 'needs_reconciliation' if self.closing else 'cancelled')
-            self.emit(run_id, {'type': 'done', 'state': 'cancelled'})
+        else:
+            row = self.db.run(run_id)
+            if row and row['status'] not in TERMINAL:
+                final_state = 'needs_reconciliation' if self.closing else 'cancelled'
+                self.state(run_id, final_state)
+                self.emit(run_id, {'type': 'done', 'state': final_state})
 
     async def run(self, run_id, start):
         session_id = self.db.run(run_id)['session_id']
@@ -177,7 +192,8 @@ class RunManager:
                 progress = lambda event: self.emit_ephemeral(run_id, event) if event.get('type') == 'progress' else self.emit(run_id, event)
                 if provider is self.browser:
                     action = await provider.generate(self.db.history(session_id), step, request_id=request_id, progress=progress, mode=start.mode)
-                    self.db.thread(session_id, provider.page.url, provider.cursor)
+                    if provider.page:
+                        self.db.thread(session_id, provider.page.url, provider.cursor, getattr(provider, 'prompt_mode', None))
                 else:
                     action = await provider.generate(self.db.history(session_id), step)
                     action.request_id = request_id
@@ -208,6 +224,7 @@ class RunManager:
                     self.emit(run_id, call)
                     deadline = asyncio.get_running_loop().time() + 600
                     while True:
+                        self.runtime(run_id).result.clear()
                         row = self.db.get_tool_call(call['id'])
                         if row and row['result']:
                             result = json.loads(row['result'])
@@ -243,7 +260,8 @@ class RunManager:
                                **({'detail': exc.raw_reply} if getattr(exc, 'raw_reply', None) else {})})
         finally:
             if browser_started:
-                await self.browser.end_run(cancelled=cancelled)
+                with contextlib.suppress(Exception):
+                    await self.browser.end_run(cancelled=cancelled)
             self.emit(run_id, {'type': 'done', 'state': self.db.run(run_id)['status']})
             rt = self.live.get(run_id)
             if rt and rt.owner is None:
