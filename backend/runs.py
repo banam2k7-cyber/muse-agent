@@ -12,6 +12,10 @@ from .providers import DemoProvider
 
 TERMINAL = {'completed', 'cancelled', 'failed', 'needs_reconciliation'}
 
+
+class ExecutorBusyError(ValueError):
+    code = 'executor_busy'
+
 def fingerprint(tool, args):
     raw = json.dumps({'tool': tool, 'args': args}, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -97,7 +101,7 @@ class RunManager:
             raise ValueError('Cursor vượt sự kiện đã lưu')
         rt = self.runtime(run_id)
         if rt.owner and rt.owner != owner:
-            raise ValueError('Tác vụ đã có một executor kết nối; đóng kết nối cũ trước')
+            raise ExecutorBusyError('Tác vụ đã có một executor kết nối; đóng kết nối cũ trước')
         rt.owner = owner
         rt.connected.set()
         rt.changed.set()

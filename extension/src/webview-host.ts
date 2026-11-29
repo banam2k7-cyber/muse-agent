@@ -51,6 +51,26 @@ export async function renderWebviewHtml(
 /** Build the webview message dispatcher bound to the extension controller. */
 export function createMessageHandler(ctrl: WebviewHostController): (message: WebviewMessage) => Promise<void> {
   const { context, approvals, send } = ctrl;
+  let startAborted = false;
+
+  async function syncBackendState(): Promise<string> {
+    const root = await ctrl.ensureRoot();
+    send({ type: 'workspace', path: root });
+    await ctrl.pushContext();
+    const status = await ctrl.api<BrowserStatus>('/api/status');
+    if (status.protocol_version !== 2) throw new Error('Backend cũ; chạy lại backend mới trước khi dùng extension.');
+    send({ type: 'backend', ...status });
+    return root;
+  }
+
+  function syncRunState(): void {
+    const recovery = context.globalState.get<AgentStart>(ctrl.recoveryKey());
+    send({ type: 'recovery', available: !!recovery && !ctrl.isRunning() });
+    if (ctrl.isRunning()) {
+      ctrl.reconnectRunning();
+      send({ type: 'busy', value: true });
+    }
+  }
 
   const handlers: Record<string, (message: WebviewMessage) => Promise<void>> = {
     async approval_response(message) {
@@ -106,12 +126,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     },
 
     async ready(message) {
-      const root = await ctrl.ensureRoot();
-      send({ type: 'workspace', path: root });
-      await ctrl.pushContext();
-      const status = await ctrl.api<BrowserStatus>('/api/status');
-      if (status.protocol_version !== 2) throw new Error('Backend cũ; chạy lại backend mới trước khi dùng extension.');
-      send({ type: 'backend', ...status });
+      const root = await syncBackendState();
       const sid = ctrl.getSessionId();
       if (!message.viewRestored && sid) {
         try {
@@ -123,30 +138,16 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
         }
       }
       send({ type: 'draft', ...(context.globalState.get('draft:' + ctrl.recoveryKey()) || { prompt: '', provider: 'browser' }) });
-      const recovery = context.globalState.get<AgentStart>(ctrl.recoveryKey());
-      send({ type: 'recovery', available: !!recovery && !ctrl.isRunning() });
-      if (ctrl.isRunning()) {
-        ctrl.reconnectRunning();
-        send({ type: 'busy', value: true });
-      }
+      syncRunState();
     },
 
     async refresh() {
-      const root = await ctrl.ensureRoot();
-      send({ type: 'workspace', path: root });
-      await ctrl.pushContext();
-      const status = await ctrl.api<BrowserStatus>('/api/status');
-      if (status.protocol_version !== 2) throw new Error('Backend cũ; chạy lại backend mới trước khi dùng extension.');
-      send({ type: 'backend', ...status });
-      const recovery = context.globalState.get<AgentStart>(ctrl.recoveryKey());
-      send({ type: 'recovery', available: !!recovery && !ctrl.isRunning() });
-      if (ctrl.isRunning()) {
-        ctrl.reconnectRunning();
-        send({ type: 'busy', value: true });
-      }
+      await syncBackendState();
+      syncRunState();
     },
 
     async stop() {
+      startAborted = true;
       ctrl.setRunAutoApprove(false);
       ctrl.stopRunning();
       approvals.cancelPending();
@@ -189,6 +190,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     },
 
     async start(message) {
+      startAborted = false;
       ctrl.setStarting?.(true);
       try {
         const root = await ctrl.ensureRoot();
@@ -214,9 +216,12 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           collectWorkspaceFiles(root, 60),
           readProjectInstructions(root, 4000),
         ]);
+        if (startAborted) {
+          if (typeof message.prompt === 'string' && message.prompt) send({ type: 'restore_prompt', prompt: message.prompt });
+          return;
+        }
         const useSelection = message.includeSelection !== false ? editorContext.selection : undefined;
         const useDiagnostics = message.includeDiagnostics !== false ? editorContext.diagnostics : [];
-        send({ type: 'user', message: message.prompt });
         send({ type: 'busy', value: true });
         let clientId = context.globalState.get<string>('clientId');
         if (!clientId) {
@@ -245,6 +250,11 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
         await context.globalState.update('draft:' + ctrl.recoveryKey(), { prompt: '', provider: requestedProvider });
         try {
           await ctrl.connect(startPayload, wantAutoApprove);
+          if (startAborted) {
+            ctrl.stopRunning();
+            return;
+          }
+          send({ type: 'user', message: message.prompt });
         } catch (error) {
           ctrl.setRunAutoApprove(false);
           await ctrl.remember(undefined);

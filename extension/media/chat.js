@@ -424,7 +424,7 @@ if (saved) {
     if (item.kind === 'user') renderer.addUserMessage(item.text, false);
     else if (item.kind === 'ai') renderer.addAiMessage(item.text, false);
     else if (item.kind === 'step') renderer.addStep(item.text, item.status === 'running' ? '' : (item.status || ''), item.detail, { tool: item.tool, callId: item.callId || null, errorMsg: item.errorMsg, thought: item.thought, scroll: false });
-    else if (item.kind === 'error') renderer.addErrorMessage(item.text, item.detail, false);
+    else if (item.kind === 'error') renderer.addErrorMessage(item.text, item.detail, false, item.prompt || null);
   }
   renderer.finalizeThinking();
   if (savedMessages.length) renderer.scrollBottom(true);

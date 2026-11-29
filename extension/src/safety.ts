@@ -26,7 +26,7 @@ const DANGEROUS_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /\bchmod\s+[^\r\n;&|]*-R\b[^\r\n;&|]*\b777\b/i, reason: 'Lệnh mở toàn bộ quyền (chmod -R 777) cần duyệt thủ công.' },
   { pattern: /\b(?:chown\s+-R|takeown\b|icacls\b[^\r\n;&|]*\/grant)/i, reason: 'Lệnh thay đổi quyền sở hữu/truy cập hàng loạt cần duyệt thủ công.' },
   { pattern: /(?:^|[\s"'=/\\])(?:\.env(?:\.[a-z0-9_-]+)?|auth-token|id_rsa|id_ed25519|browser-profile|credentials\.json|\S+\.(?:pem|key|p12|pfx))(?=$|[\s"'/\\;&|)])/i, reason: 'Lệnh chạm tới tệp bí mật/chứng thực (.env, key, auth-token) cần duyệt thủ công.' },
-  { pattern: /\b(?:python3?|node)\b[^\r\n]*(?:shutil\.rmtree|os\.remove|os\.unlink|rmSync|rmdirSync|unlinkSync|fs\.rm\b|child_process)/i, reason: 'Lệnh script xóa file hoặc gọi tiến trình con cần duyệt thủ công.' },
+  { pattern: /\b(?:python3?|node)\b[^\r\n]*(?:shutil\.rmtree|os\.remove|os\.unlink|os\.system|os\.popen|subprocess|\.unlink\(|rmSync|rmdirSync|unlinkSync|(?:fs|promises)\.rm\b|child_process)/i, reason: 'Lệnh script xóa file hoặc gọi tiến trình con cần duyệt thủ công.' },
 ];
 
 export function isDangerousCommand(command: string): string | null {

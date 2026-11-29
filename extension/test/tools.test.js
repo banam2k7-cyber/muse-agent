@@ -125,3 +125,23 @@ test('intra-workspace symlink/junction to .env or .git is blocked by resolve()',
   assert.equal(res.ok, false);
   assert.match(res.error, /bí mật|hệ thống|bị loại/i);
 });
+
+test('dangling symlink pointing outside workspace is blocked by resolve()', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-dangling-'));
+  const outside = path.join(os.tmpdir(), `muse-outside-${Date.now()}.txt`);
+  try {
+    await fs.symlink(outside, path.join(root, 'link-out.txt'), 'file');
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+      t.skip('Unprivileged symlink creation not permitted');
+      return;
+    }
+    throw err;
+  }
+  const tools = new WorkspaceTools(root, {});
+  await assert.rejects(
+    () => tools.resolve('link-out.txt'),
+    /symlink|ngoài workspace/i,
+  );
+  await fs.rm(root, { recursive: true, force: true });
+});

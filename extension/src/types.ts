@@ -29,7 +29,7 @@ export interface AgentConnection { done: Promise<void>; stop(): void; detach(): 
 export interface TransportEvent {
   type: string; id?: string; tool?: ToolName; args?: ToolArgs; fingerprint?: string;
   seq?: number; run_id?: string; session_id?: string; protocol_version?: number;
-  for?: string; previously_started?: boolean; fatal?: boolean; message?: string;
+  for?: string; previously_started?: boolean; fatal?: boolean; code?: string; message?: string;
   [key: string]: unknown;
 }
 export interface WriteChange { path: string; target: string; before: string | null; after: string; }

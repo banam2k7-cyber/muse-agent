@@ -183,10 +183,12 @@ def create_app(settings: Settings | None = None, provider_override=None):
         if not callback:
             raise HTTPException(503, 'Server không có bộ điều khiển shutdown')
         shutting_down = True
-        for ws in list(active_sockets):
-            with contextlib.suppress(RuntimeError, WebSocketDisconnect):
-                await ws.close(code=1001)
-        asyncio.get_running_loop().call_later(.3, callback)
+        try:
+            for ws in list(active_sockets):
+                with contextlib.suppress(Exception):
+                    await ws.close(code=1001)
+        finally:
+            asyncio.get_running_loop().call_later(.3, callback)
         return {'ok': True}
 
     @app.websocket("/ws/agent")
@@ -278,9 +280,14 @@ def create_app(settings: Settings | None = None, provider_override=None):
                     raise ValueError('Thông điệp không hợp lệ')
         except WebSocketDisconnect:
             pass
-        except (ValueError, ValidationError, asyncio.TimeoutError) as exc:
+        except (ValueError, ValidationError, json.JSONDecodeError, asyncio.TimeoutError) as exc:
             with contextlib.suppress(RuntimeError, WebSocketDisconnect):
-                await send({'type': 'error', 'fatal': True, 'message': str(exc)[:2000]})
+                await send({
+                    'type': 'error',
+                    'fatal': True,
+                    **({'code': exc.code} if getattr(exc, 'code', None) else {}),
+                    'message': str(exc)[:2000],
+                })
                 await websocket.close(code=1008)
         finally:
             active_sockets.discard(websocket)

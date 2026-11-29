@@ -179,7 +179,11 @@ async function deploy() {
   }
 
   console.log('2/2 Installing VSIX locally...');
-  const bin = 'code';
+  let bin = 'code';
+  if (process.platform === 'linux') {
+    const cs = await exec('bash', ['-c', 'ls -td "$HOME"/.vscode-server/bin/*/bin/code-server "$HOME"/.vscode-server/cli/servers/*/server/bin/code-server 2>/dev/null | head -n 1'], { capture: true, allowFailure: true });
+    if (cs.code === 0 && cs.stdout.trim()) bin = cs.stdout.trim();
+  }
   await exec(bin, ['--install-extension', vsixPath, '--force']);
   const dataDir = process.env.MUSE_AGENT_DATA_DIR || (process.platform === 'darwin'
     ? path.join(os.homedir(), 'Library', 'Application Support', 'MuseAgent')

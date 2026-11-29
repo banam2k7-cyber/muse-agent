@@ -22,9 +22,10 @@ let checkpointWrites = Promise.resolve();
 let contextTimer: NodeJS.Timeout | undefined;
 const approvals = new ApprovalManager();
 
+function normalizeFsPath(p: string) { return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p); }
 function config() { return vscode.workspace.getConfiguration('museAgent'); }
 function send(event: unknown) { return view?.webview.postMessage(event); }
-function recoveryKey() { return 'recovery:' + sha256(path.resolve(currentRoot).toLowerCase()); }
+function recoveryKey() { return 'recovery:' + sha256(normalizeFsPath(currentRoot)); }
 function remember(value: AgentStart | undefined) {
   const key = recoveryKey();
   const next = checkpointWrites.then(() => extensionContext.globalState.update(key, value));
@@ -54,7 +55,7 @@ async function connect(start: AgentStart, autoApprove = false) {
   currentRunMode = start.mode && ['chat', 'edit', 'agent'].includes(start.mode) ? start.mode : 'agent';
   runAutoApprove = autoApprove && currentRunMode === 'agent';
   const tools = createTools(currentRoot);
-  const journal = new ToolJournal(path.join(extensionContext.globalStorageUri.fsPath, 'tools', sha256(currentRoot.toLowerCase())), tools);
+  const journal = new ToolJournal(path.join(extensionContext.globalStorageUri.fsPath, 'tools', sha256(normalizeFsPath(currentRoot))), tools);
   const connection = connectAgent(config().get<string>('backendUrl')!, await readToken(extensionContext.secrets), start, {
     journal,
     onCheckpoint: remember,
@@ -127,9 +128,8 @@ function scheduleContextPush() {
 }
 
 export function createTools(root: string, overrides: ToolAdapter = {}) {
-  const normalizeCmp = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
   const document = (target: string) => vscode.workspace.textDocuments.find(
-    doc => doc.uri.scheme === 'file' && normalizeCmp(doc.uri.fsPath) === normalizeCmp(target),
+    doc => doc.uri.scheme === 'file' && normalizeFsPath(doc.uri.fsPath) === normalizeFsPath(target),
   );
   const tools = new WorkspaceTools(root, {
     read: async target => (await vscode.workspace.openTextDocument(vscode.Uri.file(target))).getText(),
@@ -223,8 +223,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
     if (!currentRoot) return;
     const folders = vscode.workspace.workspaceFolders || [];
-    const cmp = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
-    if (!folders.some(f => f.uri.scheme === 'file' && cmp(f.uri.fsPath) === cmp(currentRoot))) {
+    if (!folders.some(f => f.uri.scheme === 'file' && normalizeFsPath(f.uri.fsPath) === normalizeFsPath(currentRoot))) {
       currentRoot = '';
       sessionId = undefined;
     }

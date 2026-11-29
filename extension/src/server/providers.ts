@@ -313,13 +313,15 @@ export class BrowserProvider {
   }
 
   async open(target?: string, force = false): Promise<{ opened: boolean; message: string }> {
-    if (this.openPromise) {
+    while (this.openPromise) {
       const res = await this.openPromise;
-      if (target || force) return this._openImpl(target, force);
-      return res;
+      if (!target && !force) return res;
     }
-    this.openPromise = this._openImpl(target, force).finally(() => { this.openPromise = null; });
-    return this.openPromise;
+    const promise = this._openImpl(target, force).finally(() => {
+      if (this.openPromise === promise) this.openPromise = null;
+    });
+    this.openPromise = promise;
+    return promise;
   }
 
   private async _openImpl(target?: string, force = false): Promise<{ opened: boolean; message: string }> {

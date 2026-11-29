@@ -252,6 +252,34 @@
       if (!$('modeMenu').hidden && !event.target.closest('.mode-picker')) closeModeMenu();
       if (!$('mentionMenu').hidden && !event.target.closest('#mentionMenu') && event.target !== $('prompt')) closeMention();
     });
+    function handleEscape(event, fromPrompt) {
+      if (!$('mentionMenu').hidden) {
+        if (fromPrompt) event.stopPropagation();
+        closeMention();
+        return true;
+      }
+      if (!$('modeMenu').hidden) {
+        if (fromPrompt) event.stopPropagation();
+        closeModeMenu();
+        if (fromPrompt) $('modeTrigger').focus();
+        return true;
+      }
+      if (!$('configuration').hidden) {
+        if (fromPrompt) event.stopPropagation();
+        $('configuration').hidden = true;
+        $('settings').setAttribute('aria-expanded', 'false');
+        $('settings').focus();
+        return true;
+      }
+      if (getBusy()) {
+        if (fromPrompt) { event.preventDefault(); event.stopPropagation(); }
+        expirePendingApprovals();
+        post('stop');
+        return true;
+      }
+      return false;
+    }
+
     $('attach').addEventListener('click', () => post('pickFiles'));
     $('send').addEventListener('click', start);
     $('prompt').addEventListener('input', () => { resizePrompt(); saveDebounced(); saveDraft(); checkMention(); });
@@ -276,16 +304,8 @@
         }
       }
       if (event.key === 'Escape') {
-        if (!$('mentionMenu').hidden) { event.stopPropagation(); closeMention(); return; }
-        if (!$('modeMenu').hidden) { event.stopPropagation(); closeModeMenu(); $('modeTrigger').focus(); return; }
-        if (!$('configuration').hidden) {
-          event.stopPropagation();
-          $('configuration').hidden = true;
-          $('settings').setAttribute('aria-expanded', 'false');
-          $('settings').focus();
-          return;
-        }
-        if (getBusy()) { event.preventDefault(); event.stopPropagation(); expirePendingApprovals(); post('stop'); return; }
+        handleEscape(event, true);
+        return;
       }
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -293,17 +313,7 @@
       }
     });
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {
-        if (!$('mentionMenu').hidden) { closeMention(); return; }
-        if (!$('modeMenu').hidden) { closeModeMenu(); return; }
-        if (!$('configuration').hidden) {
-          $('configuration').hidden = true;
-          $('settings').setAttribute('aria-expanded', 'false');
-          $('settings').focus();
-          return;
-        }
-        if (getBusy()) { expirePendingApprovals(); post('stop'); }
-      }
+      if (event.key === 'Escape') handleEscape(event, false);
     });
 
     return {

@@ -548,6 +548,7 @@ body[data-mode="chat"] .code-apply-btn {
 .diff-ctx {
   display: block;
   min-width: max-content;
+  min-height: 1.5em;
   margin: 0 -12px;
   padding: 0 12px;
 }

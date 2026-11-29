@@ -54,7 +54,7 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
   const submissionId = start.submission_id || crypto.randomUUID();
   const aborter = new AbortController();
   let socket: WebSocket | undefined, retryTimer: NodeJS.Timeout | undefined, heartbeat: NodeJS.Timeout | undefined;
-  let finished = false, detached = false, attached = false, attempt = 0;
+  let finished = false, detached = false, attached = false, attempt = 0, leaseRetry = 0;
   let runId = start.run_id, lastSeq = start.last_seq || 0, lastSeen = Date.now(), cancelRequested = false;
   const active = new Map<string, Promise<void>>();
   const results = new Map<string, {id: string; fingerprint: string; result: ToolResult}>();
@@ -63,6 +63,11 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
   const done = new Promise<void>(resolve => { resolveDone = resolve; });
   const persist = () => handlers.onCheckpoint?.({ ...start, client_id: clientId, submission_id: submissionId, run_id: runId, last_seq: lastSeq, cancel_requested: cancelRequested });
   const send = (message: unknown) => { if (socket?.readyState === WebSocket.OPEN) { socket.send(JSON.stringify(message)); return true; } return false; };
+  const closeSocket = (s?: WebSocket) => {
+    if (!s) return;
+    if (s.readyState === WebSocket.OPEN) s.close();
+    else s.terminate();
+  };
   const finish = (terminal = false) => {
     if (finished) return;
     finished = true;
@@ -70,7 +75,9 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
     clearTimeout(retryTimer); clearInterval(heartbeat);
     for (const pending of claims.values()) pending.reject(new Error('Tác vụ đã kết thúc'));
     claims.clear();
-    socket?.close();
+    const s = socket;
+    socket = undefined;
+    closeSocket(s);
     handlers.onDone?.({ terminal }); resolveDone();
   };
   const claim = (call: ToolCall) => new Promise<Acknowledgment>((resolve, reject) => {
@@ -108,6 +115,7 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
       headers: { Authorization: 'Bearer ' + token }, handshakeTimeout: 10000, maxPayload: 1048576,
     });
     const connection = socket;
+    let lastFatalCode: string | undefined;
     connection.on('unexpected-response', (_req, res) => {
       if (connection !== socket) return;
       const code = res.statusCode ?? 0;
@@ -153,7 +161,7 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
         if (event.type === 'attached') {
           if (event.protocol_version !== 2) throw new Error('Backend/extension không cùng protocol');
           attached = true;
-          runId = event.run_id; attempt = 0; persist();
+          runId = event.run_id; attempt = 0; leaseRetry = 0; persist();
           handlers.onEvent?.({ type: 'connection', state: 'connected', message: 'Đã kết nối tác vụ.' });
           if (cancelRequested) send({ type: 'cancel' });
           else {
@@ -166,6 +174,14 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
         if (event.seq) { lastSeq = event.seq; persist(); }
         if (event.type === 'tool_call') execute(event as ToolCall);
         if (event.type === 'error' && event.fatal) {
+          const isLeaseBusy = (event.code === 'executor_busy' || /executor/i.test(event.message || '')) && Boolean(runId);
+          if (isLeaseBusy) {
+            lastFatalCode = 'executor_busy';
+            if (leaseRetry < 3) return;
+            handlers.onError?.(new Error(event.message || 'Tác vụ đang có một executor khác kết nối.'));
+            finish(false);
+            return;
+          }
           const unrecoverableResume = Boolean(start.run_id) && !attached;
           finish(!runId || unrecoverableResume);
           return;
@@ -185,6 +201,17 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
       if (connection !== socket) return;
       clearInterval(heartbeat);
       if (finished || detached) return;
+      if (code === 1008 && lastFatalCode === 'executor_busy' && runId) {
+        if (leaseRetry < 3) {
+          const delay = [300, 600, 1200][leaseRetry++] + Math.random() * 100;
+          handlers.onEvent?.({ type: 'connection', state: 'reconnecting', message: 'Đang chờ kết nối cũ đóng để nối lại tác vụ...' });
+          retryTimer = setTimeout(open, delay);
+          return;
+        }
+        handlers.onError?.(new Error('Tác vụ đang có một executor khác kết nối.'));
+        finish(false);
+        return;
+      }
       if (code === 1008) {
         const unrecoverableResume = Boolean(start.run_id) && !attached;
         handlers.onError?.(new Error('Backend từ chối xác thực/protocol/executor. Không tự thử lại.'));
@@ -202,14 +229,27 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
   return {
     done,
     stop() { cancelRequested = true; aborter.abort(); persist(); send({ type: 'cancel' }); },
-    detach() { detached = true; clearTimeout(retryTimer); retryTimer = undefined; clearInterval(heartbeat); socket?.close(); },
+    detach() {
+      detached = true;
+      clearTimeout(retryTimer); retryTimer = undefined;
+      clearInterval(heartbeat);
+      const s = socket;
+      socket = undefined;
+      closeSocket(s);
+    },
     reconnect() {
       if (finished) return;
       clearTimeout(retryTimer); retryTimer = undefined;
       clearInterval(heartbeat);
       detached = false;
       if (socket && socket.readyState === WebSocket.OPEN) return;
-      socket?.terminate();
+      if (socket && socket.readyState !== WebSocket.CLOSED) {
+        const prev = socket;
+        socket = undefined;
+        prev.terminate();
+        retryTimer = setTimeout(open, 200);
+        return;
+      }
       open();
     },
     // Test-only fault injection; reconnect follows the identical production path.

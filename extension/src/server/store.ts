@@ -56,7 +56,7 @@ export function normalizeWorkspacePath(raw: string): string {
 }
 
 function atomicWriteJson(filePath: string, value: unknown): void {
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   const fd = fsSync.openSync(tmp, 'w', 0o600);
   try {
     fsSync.writeFileSync(fd, JSON.stringify(value), 'utf8');
@@ -64,13 +64,17 @@ function atomicWriteJson(filePath: string, value: unknown): void {
   } finally {
     fsSync.closeSync(fd);
   }
-  for (let i = 0; i < 3; i++) {
+  const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 4; i++) {
     try {
       fsSync.renameSync(tmp, filePath);
       return;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
-      if ((code === 'EPERM' || code === 'EBUSY') && i < 2) continue;
+      if ((code === 'EPERM' || code === 'EBUSY') && i < 3) {
+        Atomics.wait(waitBuf, 0, 0, 25 * (i + 1));
+        continue;
+      }
       try { fsSync.unlinkSync(tmp); } catch { /* ignore */ }
       throw err;
     }
@@ -84,7 +88,7 @@ function readJsonOrDefault<T>(filePath: string, fallback: T): T {
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return fallback;
     console.error(`[Store] Failed reading ${filePath}:`, err);
-    return fallback;
+    throw err;
   }
   try {
     return JSON.parse(raw) as T;

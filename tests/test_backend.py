@@ -522,7 +522,6 @@ def test_backend_regression_guards(client, tmp_path):
     assert http.get('/api/status', headers={'Host': 'localhost:evil'}).status_code == 401
 
     # 3. Late tool_phase on a terminal run does not revert run status
-    from backend.app import create_app
     app = http.app
     ws_dir = str(tmp_path / 'LateWs')
     sid = app.state.db.session(ws_dir, 'late', 'demo')

@@ -457,10 +457,10 @@
       if (persist) scrollBottom();
     }
 
-    function addErrorMessage(text, detail, persist = true) {
+    function addErrorMessage(text, detail, persist = true, savedPrompt = null) {
       clearEmpty();
       removeStreaming();
-      const promptSnapshot = getLastPrompt();
+      const promptSnapshot = savedPrompt ?? getLastPrompt();
       if (persist) { getSavedMessages().push({ kind: 'error', text, detail: clipStoredDetail(detail), prompt: promptSnapshot }); save(); }
       const card = document.createElement('article');
       card.className = 'error-inline';

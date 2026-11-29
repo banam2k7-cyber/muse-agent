@@ -52,6 +52,9 @@ test('Turbo safety guard forces manual approval on destructive commands', () => 
     'type .env',
     'cat auth-token',
     'python -c "import shutil; shutil.rmtree(\'.\')"',
+    'python -c "import subprocess; subprocess.run([\'rm\'])"',
+    'python -c "import os; os.system(\'id\')"',
+    'node -e "require(\'fs\').promises.rm(\'a\')"',
   ];
   for (const cmd of dangerous) {
     assert.ok(isDangerousCommand(cmd), `Expected warning for: ${cmd}`);

@@ -477,3 +477,72 @@ test('server robustness: rejects late tool_phase on terminal run, stops connectA
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('reconnect() and executor_busy lease: concurrent resume gets code executor_busy while reconnect() recovers cleanly', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-lease-rec-'));
+  const dataDir = path.join(tmp, 'data');
+  const workspace = path.join(tmp, 'ws');
+  await fs.mkdir(workspace, { recursive: true });
+  const settings = new Settings(dataDir);
+  const srv = createServer({ settings, graceMs: 3000 });
+  const port = await srv.start(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    let attachedEv = null;
+    let resolveAttached;
+    const waitAttached = new Promise(r => { resolveAttached = r; });
+    let doneInfo = null;
+    const errs = [];
+    const conn = connectAgent(base, settings.token, {
+      prompt: 'hi',
+      workspace,
+      provider: 'demo',
+      client_id: 'client-lease-test-0001',
+    }, {
+      onEvent: ev => {
+        if (ev.type === 'attached' && !attachedEv) {
+          attachedEv = ev;
+          resolveAttached(ev);
+        }
+      },
+      onError: e => errs.push(e.message),
+      onDone: info => { doneInfo = info; },
+      execute: async () => {
+        await new Promise(r => setTimeout(r, 150));
+        return { ok: true, files: [] };
+      },
+    });
+
+    const att = await waitAttached;
+    const WebSocket = require('ws');
+    const ws2 = new WebSocket(`ws://127.0.0.1:${port}/ws/agent`, {
+      headers: { Authorization: `Bearer ${settings.token}` },
+    });
+    const secondResult = await new Promise(resolve => {
+      let errMsg = null;
+      ws2.on('open', () => ws2.send(JSON.stringify({
+        type: 'resume',
+        protocol_version: 2,
+        run_id: att.run_id,
+        client_id: 'client-lease-test-0001',
+        workspace,
+        last_seq: 0,
+      })));
+      ws2.on('message', raw => { errMsg = JSON.parse(raw.toString()); });
+      ws2.on('close', code => resolve({ errMsg, code }));
+    });
+    assert.equal(secondResult.errMsg?.fatal, true);
+    assert.equal(secondResult.errMsg?.code, 'executor_busy');
+    assert.equal(secondResult.code, 1008);
+
+    // Simulate abrupt disconnect followed by immediate reconnect()
+    conn.disconnect();
+    conn.reconnect();
+    await conn.done;
+    assert.equal(doneInfo?.terminal, true);
+    assert.equal(errs.length, 0);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

@@ -250,9 +250,9 @@ export function createServer(options: {
       }
     };
 
-    const failFatal = (msg: string): void => {
+    const failFatal = (msg: string, code?: string): void => {
       if (ws.readyState === WebSocket.OPEN) {
-        sendWs({ type: 'error', fatal: true, message: msg.slice(0, 2000) });
+        sendWs({ type: 'error', fatal: true, ...(code ? { code } : {}), message: msg.slice(0, 2000) });
         ws.close(1008);
       }
     };
@@ -358,7 +358,7 @@ export function createServer(options: {
           throw new Error('Thông điệp không hợp lệ');
         }
       } catch (err) {
-        failFatal(err instanceof Error ? err.message : String(err));
+        failFatal(err instanceof Error ? err.message : String(err), (err as { code?: string })?.code);
       }
     };
     ws.on('message', rawData => {

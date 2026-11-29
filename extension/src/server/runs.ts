@@ -314,7 +314,7 @@ export class RunManager {
     }
     const rt = this.runtime(runId);
     if (rt.owner && rt.owner !== owner) {
-      throw new Error('Tác vụ đang có một executor khác kết nối');
+      throw Object.assign(new Error('Tác vụ đang có một executor khác kết nối'), { code: 'executor_busy' });
     }
     rt.owner = owner;
     rt.connected.set();

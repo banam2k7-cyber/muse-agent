@@ -189,6 +189,11 @@ def test_shipped_chat_ui(tmp_path):
             yaml_card = page.locator(".code-card").last
             assert yaml_card.locator(".diff-del").count() == 0
 
+            # Blank line inside diff block retains non-zero height
+            page.evaluate("window.emit({type:'final',message:'```diff\\n+a\\n\\n-b\\n```'})")
+            diff_ctx = page.locator(".code-card").last.locator(".diff-ctx").first
+            assert diff_ctx.bounding_box()["height"] > 0
+
             # Saved webview state survives reload + setMode() without being wiped
             reload_page = browser.new_page(viewport={"width": 380, "height": 840})
             reload_page.route("**/bridge.js", lambda route: route.fulfill(

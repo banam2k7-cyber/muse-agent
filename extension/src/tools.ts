@@ -50,6 +50,31 @@ export class WorkspaceTools {
     const normalized = path.relative(this.root, target).split(path.sep).join('/');
     if (normalized && (await this.rules()).ignores(normalized + (directory ? '/' : ''))) throw new Error('File bị loại khỏi context bởi .gitignore/.museignore');
     const realRoot = await this.realRoot();
+    if (normalized) {
+      let cur = this.root;
+      for (const part of normalized.split('/')) {
+        cur = path.join(cur, part);
+        let st;
+        try {
+          st = await fs.lstat(cur);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') break;
+          throw error;
+        }
+        if (st.isSymbolicLink()) {
+          let real: string;
+          try {
+            real = await fs.realpath(cur);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+              throw new Error('Không cho phép dùng symlink hỏng (dangling symlink)');
+            }
+            throw error;
+          }
+          if (!inside(realRoot, real)) throw new Error('Symlink/junction trỏ ra ngoài workspace');
+        }
+      }
+    }
     let ancestor = target;
     let resolvedReal = realRoot;
     while (true) {

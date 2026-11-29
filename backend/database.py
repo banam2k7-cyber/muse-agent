@@ -142,10 +142,11 @@ class Database:
         return None
 
     def create_run(self, run_id: str, client_id: str, submission_id: str, session_id: str, workspace: str, start_data_json: str, created_at: str) -> None:
+        norm_ws = normalize_workspace(workspace)
         with self._lock:
             self.conn.execute(
                 'INSERT INTO runs(id,client_id,submission_id,session_id,workspace,start_data,created_at) VALUES(?,?,?,?,?,?,?)',
-                (run_id, client_id, submission_id, session_id, workspace, start_data_json, created_at),
+                (run_id, client_id, submission_id, session_id, norm_ws, start_data_json, created_at),
             )
             self.conn.commit()
 

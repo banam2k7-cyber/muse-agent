@@ -99,7 +99,7 @@
         if (line.startsWith('+') && !line.startsWith('+++')) span.className = 'diff-add';
         else if (line.startsWith('-') && !line.startsWith('---')) span.className = 'diff-del';
         else span.className = 'diff-ctx';
-        span.textContent = line;
+        span.textContent = line || ' ';
         frag.append(span);
       }
       pre.append(frag);
