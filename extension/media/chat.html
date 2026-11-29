@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{CSP}}; script-src 'nonce-{{NONCE}}';">
+  <link rel="stylesheet" href="{{CSS}}">
+  <title>Muse Agent</title>
+</head>
+<body>
+  <header class="topbar">
+    <div class="header-row">
+      <div class="model-pill" id="connectionPill" title="Trạng thái kết nối Muse">
+        <span id="connDot" class="dot"></span>
+        <span class="model-name">Muse Browser</span>
+        <span id="connection" class="conn-label">Chưa kết nối</span>
+      </div>
+      <div class="header-actions">
+        <button id="openBrowser" class="icon-btn" title="Mở trình duyệt Muse" aria-label="Mở trình duyệt Muse">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2a8.5 8.5 0 0 1 0 11.6M8 2.2a8.5 8.5 0 0 0 0 11.6"/></svg>
+        </button>
+        <button id="refresh" class="icon-btn" title="Kết nối lại backend" aria-label="Kết nối lại backend">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5M13.2 2.6v2.7h-2.7"/></svg>
+        </button>
+        <button id="settings" class="icon-btn" title="Cấu hình Muse" aria-label="Cấu hình">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.75 3.75l1 1M11.25 11.25l1 1M12.25 3.75l-1 1M4.75 11.25l-1 1"/></svg>
+        </button>
+        <button id="history" class="icon-btn" title="Lịch sử hội thoại" aria-label="Lịch sử">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.2 1.5"/></svg>
+        </button>
+        <button id="new" class="icon-btn" title="Chat mới" aria-label="Chat mới">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="workspace" class="workspace-strip" hidden></div>
+    <button id="resume" class="resume-banner" hidden>Tiếp tục tác vụ đã lưu</button>
+  </header>
+
+  <section id="configuration" hidden aria-label="Cấu hình bot Muse">
+    <div class="config-head">
+      <h2>Cấu hình Muse</h2>
+      <button id="closeConfig" class="icon-btn" title="Đóng" aria-label="Đóng cấu hình">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <p>Đăng nhập thủ công trong Chromium riêng. Selector câu trả lời chỉ chọn phần Muse trả lời.</p>
+    <label>URL trang chat mới<input id="url" placeholder="https://muse.ai/thread/new"></label>
+    <label>CSS selector ô nhập<input id="input_selector" placeholder="textarea[aria-label='Message']"></label>
+    <label>CSS selector nút gửi (trống = Enter)<input id="send_selector"></label>
+    <label>CSS selector câu trả lời<input id="response_selector"></label>
+    <label>CSS selector nút dừng (nếu có)<input id="stop_selector"></label>
+    <div class="config-actions">
+      <button id="saveConfig" class="btn-primary">Lưu cấu hình</button>
+      <button id="probe" class="btn-secondary">Kiểm tra selector</button>
+    </div>
+    <pre id="probeResult" aria-live="polite"></pre>
+  </section>
+
+  <main id="messages" aria-live="polite" aria-label="Hội thoại">
+    <div class="empty-state">
+      <h1 class="empty-headline">Hỏi Muse bất cứ điều gì về code của bạn</h1>
+      <div class="suggestions" aria-label="Gợi ý nhanh">
+        <button type="button" class="suggestion-card" data-prompt="Giải thích cấu trúc và chức năng của file đang mở.">
+          <span class="suggestion-text">Giải thích file đang mở</span>
+          <svg class="suggestion-arrow" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/></svg>
+        </button>
+        <button type="button" class="suggestion-card" data-prompt="Kiểm tra và sửa toàn bộ các lỗi đỏ (diagnostics) hiện có trong workspace.">
+          <span class="suggestion-text">Tìm và sửa lỗi đỏ trong workspace</span>
+          <svg class="suggestion-arrow" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/></svg>
+        </button>
+        <button type="button" class="suggestion-card" data-prompt="Tối ưu và dọn gọn đoạn code tôi đang bôi đen, giữ nguyên hành vi.">
+          <span class="suggestion-text">Tối ưu đoạn code đang chọn</span>
+          <svg class="suggestion-arrow" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/></svg>
+        </button>
+      </div>
+      <div class="empty-conn" id="emptyConn">
+        <span class="dot" id="emptyConnDot" aria-hidden="true"></span>
+        <span id="emptyConnText">Đang kiểm tra kết nối Muse Browser…</span>
+      </div>
+    </div>
+  </main>
+
+  <footer class="composer-wrap">
+    <div id="mentionMenu" class="mention-menu" hidden role="listbox" aria-label="Đính kèm file"></div>
+    <div id="statusLine" class="status-line" role="status">Sẵn sàng.</div>
+    <div class="composer">
+      <div id="chips" class="chips" aria-label="Ngữ cảnh đính kèm"></div>
+      <label for="prompt" class="sr-only">Yêu cầu</label>
+      <textarea id="prompt" rows="1" maxlength="12000" placeholder="Hỏi Muse..."></textarea>
+      <div class="composer-bar">
+        <div class="composer-left">
+          <div class="mode-picker">
+            <button id="modeTrigger" type="button" class="mode-trigger" aria-haspopup="menu" aria-expanded="false" title="Chế độ làm việc: Agent (đọc, sửa file và chạy lệnh)">
+              <span id="modeIcon" class="mode-icon" aria-hidden="true"></span>
+              <span id="modeLabel">Agent</span>
+              <svg class="mode-caret" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+            </button>
+            <div id="modeMenu" class="mode-menu" hidden role="menu" aria-label="Chọn chế độ làm việc">
+              <button type="button" class="mode-option" data-mode="chat" role="menuitemradio" aria-checked="false" title="Chat: Chỉ đọc code và hỏi đáp, không sửa file hay chạy lệnh">
+                <svg class="mode-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v8h-6l-3 2.5v-2.5h-2z"/></svg>
+                <span>Chat</span>
+              </button>
+              <button type="button" class="mode-option" data-mode="edit" role="menuitemradio" aria-checked="false" title="Edit: Đọc và sửa file theo diff, không chạy lệnh terminal">
+                <svg class="mode-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1z"/></svg>
+                <span>Edit</span>
+              </button>
+              <button type="button" class="mode-option active" data-mode="agent" role="menuitemradio" aria-checked="true" title="Agent: Đầy đủ quyền đọc, sửa file và chạy lệnh terminal (hỏi duyệt từng bước)">
+                <svg class="mode-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="11.6" height="10" rx="2"/><path d="M5 6.5 7 8 5 9.5M8.5 9.5H11"/></svg>
+                <span>Agent</span>
+              </button>
+              <button type="button" class="mode-option" data-mode="turbo" role="menuitemradio" aria-checked="false" title="Turbo: Tự động duyệt sửa file và chạy lệnh an toàn liên tục đến khi hoàn thành (lệnh nguy hiểm vẫn hỏi duyệt)">
+                <svg class="mode-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8 3.5 9h4.2L7 14.2 12.5 7H8.3z"/></svg>
+                <span>Turbo</span>
+              </button>
+            </div>
+          </div>
+          <button id="attach" type="button" class="icon-btn" title="Đính kèm file (@)" aria-label="Đính kèm file">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.2 7.5 7.4 13.3a3.2 3.2 0 0 1-4.5-4.5l6.2-6.2a2.1 2.1 0 0 1 3 3L6 11.7a1 1 0 0 1-1.4-1.4l5.2-5.2"/></svg>
+          </button>
+        </div>
+        <span class="composer-hint">Enter gửi · Shift+Enter xuống dòng</span>
+        <button id="stop" type="button" class="circle-btn stop-btn" hidden title="Dừng (Esc)" aria-label="Dừng">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
+        </button>
+        <button id="send" type="button" class="circle-btn send-btn" disabled title="Gửi yêu cầu (Enter)" aria-label="Gửi yêu cầu">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5M4 7.5l4-4 4 4"/></svg>
+        </button>
+      </div>
+    </div>
+  </footer>
+  <script nonce="{{NONCE}}" src="{{MARKDOWN}}"></script>
+  <script nonce="{{NONCE}}" src="{{RENDER_SCRIPT}}"></script>
+  <script nonce="{{NONCE}}" src="{{COMPOSER_SCRIPT}}"></script>
+  <script nonce="{{NONCE}}" src="{{SCRIPT}}"></script>
+</body>
+</html>

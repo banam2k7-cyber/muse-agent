@@ -1,0 +1,4 @@
+{
+  "files.exclude": { "**/node_modules": true, "**/.venv": true, "**/__pycache__": true, "**/.pytest_cache": true, "**/dist": true, "artifacts": true },
+  "search.exclude": { "**/node_modules": true, "**/.venv": true, "**/__pycache__": true, "**/.pytest_cache": true, "**/dist": true, "**/build": true, "artifacts": true, "**/*.vsix": true, "**/*.zip": true, "extension/package-lock.json": true }
+}

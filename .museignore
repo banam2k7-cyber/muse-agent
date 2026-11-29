@@ -1,0 +1,14 @@
+# Context exclusions for Muse Agent. Uses gitignore syntax; source remains accessible.
+**/node_modules/
+**/.venv/
+**/venv/
+**/__pycache__/
+**/.pytest_cache/
+**/dist/
+**/build/
+**/coverage/
+artifacts/
+*.vsix
+*.zip
+*.log
+extension/package-lock.json

@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "configurations": [{
+    "name": "Muse Agent — Extension Host",
+    "type": "extensionHost",
+    "request": "launch",
+    "preLaunchTask": "Muse Agent: build TypeScript",
+    "outFiles": ["${workspaceFolder}/../callapi-runtime/extension/dist/**/*.js"],
+    "args": ["--extensionDevelopmentPath=${workspaceFolder}/../callapi-runtime/extension", "${workspaceFolder}/../callapi-runtime/demo-workspace"]
+  }]
+}

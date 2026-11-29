@@ -1,0 +1,73 @@
+name: Release VSIX
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      MUSE_AGENT_DEV_HOME: ${{ runner.temp }}/muse-agent-runtime
+      MUSE_TEST_HEADLESS: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Prepare external Python venv for extension tests
+        run: |
+          mkdir -p "$MUSE_AGENT_DEV_HOME"
+          python3 -m venv "$MUSE_AGENT_DEV_HOME/.venv"
+
+      - name: Check JS syntax
+        run: |
+          for f in \
+            backend/browser_dom.js \
+            extension/media/browser_dom.js \
+            extension/media/markdown.js \
+            extension/media/chat-render.js \
+            extension/media/chat-composer.js \
+            extension/media/chat.js; do
+            node --check "$f"
+          done
+
+      - name: Typecheck extension
+        run: node scripts/dev.cjs typecheck
+
+      - name: Run extension tests
+        run: node scripts/dev.cjs test
+
+      - name: Package VSIX
+        run: node scripts/dev.cjs package
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd "$MUSE_AGENT_DEV_HOME/artifacts"
+          sha256sum *.vsix > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v$(node -p "require('./extension/package.json').version")"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$MUSE_AGENT_DEV_HOME/artifacts"/*.vsix "$MUSE_AGENT_DEV_HOME/artifacts/SHA256SUMS.txt" --clobber
+          else
+            gh release create "$TAG" "$MUSE_AGENT_DEV_HOME/artifacts"/*.vsix "$MUSE_AGENT_DEV_HOME/artifacts/SHA256SUMS.txt" --title "Muse Agent $TAG" --generate-notes
+          fi

@@ -1,0 +1,149 @@
+'use strict';
+(function () {
+  const FILE_REF_RE = /^[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|jsx|json|css|html|md|sh|ps1|sql|go|rs|java|cpp|c|h)(?::\d+)?$/;
+
+  function makeFileLink(tok, onOpenFile) {
+    const [filePath, lineStr] = tok.split(':');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'file-link';
+    btn.textContent = tok;
+    btn.addEventListener('click', () => onOpenFile(filePath, lineStr ? Number(lineStr) : undefined));
+    return btn;
+  }
+
+  function renderInline(parent, text, onOpenFile) {
+    const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\b[A-Za-z0-9_./-]+\.(?:py|ts|tsx|js|jsx|json|css|html|md|sh|ps1|sql|go|rs|java|cpp|c|h)(?::\d+)?\b)/g;
+    let last = 0, match;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+      const tok = match[0];
+      if (tok.startsWith('`') && tok.endsWith('`')) {
+        const inner = tok.slice(1, -1);
+        if (FILE_REF_RE.test(inner)) {
+          parent.append(makeFileLink(inner, onOpenFile));
+        } else {
+          const code = document.createElement('code');
+          code.className = 'inline-code';
+          code.textContent = inner;
+          parent.append(code);
+        }
+      } else if (tok.startsWith('**') && tok.endsWith('**')) {
+        const strong = document.createElement('strong');
+        renderInline(strong, tok.slice(2, -2), onOpenFile);
+        parent.append(strong);
+      } else {
+        parent.append(makeFileLink(tok, onOpenFile));
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  }
+
+  function buildCodeCard(lang, codeText, onOpenFile, onApplyCode) {
+    const card = document.createElement('div');
+    card.className = 'code-card';
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    const label = document.createElement('span');
+    label.className = 'code-lang';
+    label.textContent = lang || 'code';
+    const actions = document.createElement('div');
+    actions.className = 'code-actions';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'code-btn';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', () => {
+      navigator.clipboard?.writeText(codeText).then(() => {
+        copyBtn.textContent = 'Đã copy';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+      }).catch(() => {});
+    });
+    actions.append(copyBtn);
+    if (lang && /[./]/.test(lang) && !lang.includes(' ')) {
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'code-btn';
+      openBtn.textContent = 'Mở';
+      openBtn.addEventListener('click', () => onOpenFile(lang.split(':')[0], undefined));
+      actions.append(openBtn);
+    }
+    if (typeof onApplyCode === 'function') {
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'code-btn code-apply-btn';
+      applyBtn.textContent = 'Apply';
+      applyBtn.title = 'Đưa yêu cầu áp dụng đoạn code này vào ô nhập';
+      applyBtn.addEventListener('click', () => onApplyCode(lang, codeText));
+      actions.append(applyBtn);
+    }
+    head.append(label, actions);
+    const pre = document.createElement('pre');
+    pre.className = 'code-body';
+    const isDiff = lang === 'diff' || codeText.split('\n').some(l => l.startsWith('+ ') || l.startsWith('- '));
+    if (isDiff) {
+      for (const line of codeText.split('\n')) {
+        const span = document.createElement('span');
+        if (line.startsWith('+')) span.className = 'diff-add';
+        else if (line.startsWith('-')) span.className = 'diff-del';
+        span.textContent = line + '\n';
+        pre.append(span);
+      }
+    } else {
+      pre.textContent = codeText;
+    }
+    card.append(head, pre);
+    return card;
+  }
+
+  function renderMarkdown(container, raw, onOpenFile, onApplyCode) {
+    const text = String(raw || '');
+    const fenceRe = /```([^\n]*)\n([\s\S]*?)```/g;
+    let last = 0, match;
+    const renderProse = block => {
+      const lines = block.split('\n');
+      let listEl = null;
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) { listEl = null; continue; }
+        const heading = trimmed.match(/^(#{1,3})\s+(.*)$/);
+        if (heading) {
+          listEl = null;
+          const h = document.createElement(heading[1].length <= 2 ? 'h3' : 'h4');
+          renderInline(h, heading[2], onOpenFile);
+          container.append(h);
+          continue;
+        }
+        const bullet = trimmed.match(/^[-*]\s+(.*)$/);
+        if (bullet) {
+          if (!listEl || listEl.tagName !== 'UL') { listEl = document.createElement('ul'); container.append(listEl); }
+          const li = document.createElement('li');
+          renderInline(li, bullet[1], onOpenFile);
+          listEl.append(li);
+          continue;
+        }
+        const ordered = trimmed.match(/^\d+\.\s+(.*)$/);
+        if (ordered) {
+          if (!listEl || listEl.tagName !== 'OL') { listEl = document.createElement('ol'); container.append(listEl); }
+          const li = document.createElement('li');
+          renderInline(li, ordered[1], onOpenFile);
+          listEl.append(li);
+          continue;
+        }
+        listEl = null;
+        const p = document.createElement('p');
+        renderInline(p, line, onOpenFile);
+        container.append(p);
+      }
+    };
+    while ((match = fenceRe.exec(text)) !== null) {
+      if (match.index > last) renderProse(text.slice(last, match.index));
+      container.append(buildCodeCard(match[1].trim(), match[2].replace(/\n$/, ''), onOpenFile, onApplyCode));
+      last = fenceRe.lastIndex;
+    }
+    if (last < text.length) renderProse(text.slice(last));
+  }
+
+  window.MuseMarkdown = { renderMarkdown, buildCodeCard };
+})();

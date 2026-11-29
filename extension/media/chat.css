@@ -1,0 +1,1294 @@
+:root {
+  color-scheme: light dark;
+
+  /* Cursor DESIGN.md tokens adapted for VS Code dark & light themes */
+  /* Single brand accent — Cursor Orange (scarce: primary CTAs only) */
+  --muse-accent: #f54e00;
+  --muse-accent-active: #d04200;
+  --muse-on-accent: #ffffff;
+
+  /* Semantic status indicators (functional only, not brand accents) */
+  --muse-success: var(--vscode-testing-iconPassed, #1f8a65);
+  --muse-error: var(--vscode-errorForeground, #cf2d56);
+  --muse-error-soft: color-mix(in srgb, var(--muse-error) 10%, transparent);
+
+  /* Surfaces — Dark-first neutral VS Code adaptation */
+  --muse-bg: var(--vscode-sideBar-background, var(--vscode-editor-background, #141413));
+  --muse-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #e4e4e2));
+  --muse-fg-body: color-mix(in srgb, var(--muse-fg) 88%, var(--muse-bg));
+  --muse-muted: var(--vscode-descriptionForeground, #8a8a85);
+  --muse-muted-soft: color-mix(in srgb, var(--muse-muted) 72%, var(--muse-bg));
+
+  /* Neutral surface ladder (hairline-only depth, zero warm tint) */
+  --muse-surface-raised: var(--vscode-input-background, color-mix(in srgb, #ffffff 5%, var(--muse-bg)));
+  --muse-surface-strong: color-mix(in srgb, #000000 32%, var(--muse-surface-raised));
+  --muse-surface-hover: color-mix(in srgb, var(--muse-fg) 6%, transparent);
+  --muse-surface-active: color-mix(in srgb, var(--muse-fg) 14%, transparent);
+  --muse-menu-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--muse-surface-raised)));
+  --muse-mode-active-bg: color-mix(in srgb, var(--muse-fg) 14%, var(--muse-menu-bg));
+  --muse-code-bg: var(--vscode-editor-background, color-mix(in srgb, #000000 24%, var(--muse-bg)));
+  --muse-code-head-bg: color-mix(in srgb, var(--muse-fg) 3.5%, var(--muse-code-bg));
+
+  /* Hairlines (1px depth only — no drop shadows) */
+  --muse-hairline-soft: color-mix(in srgb, var(--muse-fg) 8%, var(--muse-bg));
+  --muse-hairline: color-mix(in srgb, var(--muse-fg) 13%, var(--muse-bg));
+  --muse-hairline-strong: color-mix(in srgb, var(--muse-fg) 26%, var(--muse-bg));
+  --muse-hairline-focus: color-mix(in srgb, var(--muse-fg) 38%, var(--muse-bg));
+
+  /* Diff tints */
+  --muse-diff-add-bg: var(--vscode-diffEditor-insertedLineBackground, rgba(31, 138, 101, 0.14));
+  --muse-diff-add-fg: var(--vscode-gitDecoration-addedResourceForeground, #7ee787);
+  --muse-diff-del-bg: var(--vscode-diffEditor-removedLineBackground, rgba(207, 45, 86, 0.14));
+  --muse-diff-del-fg: var(--vscode-gitDecoration-deletedResourceForeground, #ffa198);
+
+  /* Typography — CSP-safe CursorGothic / Inter sans + JetBrains Mono code */
+  --muse-font-sans: "CursorGothic", "Inter", var(--vscode-font-family), system-ui, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --muse-font-mono: "JetBrains Mono", "Fira Code", var(--vscode-editor-font-family), monospace;
+
+  /* Spacing (Cursor 4px base unit) & Radii */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-pill: 9999px;
+  --ease: 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Light theme adaptation */
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --muse-surface-raised: var(--vscode-input-background, #ffffff);
+  --muse-surface-strong: color-mix(in srgb, #000000 12%, var(--muse-bg));
+  --muse-mode-active-bg: color-mix(in srgb, #000000 13%, var(--muse-menu-bg));
+  --muse-surface-hover: color-mix(in srgb, #000000 5%, transparent);
+  --muse-surface-active: color-mix(in srgb, #000000 10%, transparent);
+  --muse-code-bg: color-mix(in srgb, #000000 3.5%, var(--muse-bg));
+  --muse-code-head-bg: color-mix(in srgb, #000000 5.5%, var(--muse-bg));
+  --muse-hairline-soft: color-mix(in srgb, #000000 7%, var(--muse-bg));
+  --muse-hairline: color-mix(in srgb, #000000 13%, var(--muse-bg));
+  --muse-hairline-strong: color-mix(in srgb, #000000 24%, var(--muse-bg));
+  --muse-hairline-focus: color-mix(in srgb, #000000 42%, var(--muse-bg));
+  --muse-diff-add-fg: var(--vscode-gitDecoration-addedResourceForeground, #1a7f37);
+  --muse-diff-del-fg: var(--vscode-gitDecoration-deletedResourceForeground, #cf222e);
+}
+
+/* High contrast theme adaptation */
+body.vscode-high-contrast,
+body.vscode-high-contrast-light {
+  --muse-hairline-soft: var(--vscode-contrastBorder, var(--muse-hairline));
+  --muse-hairline: var(--vscode-contrastBorder, var(--muse-hairline-strong));
+  --muse-hairline-strong: var(--vscode-contrastBorder, var(--muse-fg));
+  --muse-hairline-focus: var(--vscode-contrastActiveBorder, var(--muse-fg));
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--muse-accent) 24%, transparent);
+}
+
+body {
+  margin: 0;
+  background: var(--muse-bg);
+  color: var(--muse-fg);
+  font-family: var(--muse-font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  caret-color: var(--muse-accent);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muse-fg) 15%, transparent);
+  border-radius: var(--r-pill);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muse-fg) 28%, transparent);
+}
+
+/* ==========================================================================
+   Phase 4: Header + Status Bar + Configuration Drawer
+   ========================================================================== */
+.topbar {
+  flex-shrink: 0;
+  padding: 7px var(--sp-3);
+  border-bottom: 1px solid var(--muse-hairline);
+  background: var(--muse-bg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muse-muted-soft);
+  transition: background var(--ease);
+}
+.dot.online {
+  background: var(--muse-success);
+}
+
+.model-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muse-fg);
+}
+
+.conn-label {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muse-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muse-muted);
+  cursor: pointer;
+  transition: background var(--ease), color var(--ease), opacity var(--ease);
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--muse-surface-hover);
+  color: var(--muse-fg);
+}
+.icon-btn:active:not(:disabled) {
+  background: var(--muse-surface-active);
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.workspace-strip {
+  font-family: var(--muse-font-mono);
+  font-size: 10.5px;
+  color: var(--muse-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.resume-banner {
+  width: 100%;
+  margin-top: 2px;
+  border: 1px solid var(--muse-hairline-strong);
+  border-radius: var(--r-sm);
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--muse-surface-raised);
+  color: var(--muse-fg);
+  cursor: pointer;
+  transition: background var(--ease), border-color var(--ease);
+}
+.resume-banner:hover {
+  background: var(--muse-surface-hover);
+  border-color: var(--muse-hairline-focus);
+}
+
+/* Configuration Drawer */
+#configuration {
+  flex-shrink: 0;
+  padding: var(--sp-3);
+  max-height: 52vh;
+  overflow: auto;
+  border-bottom: 1px solid var(--muse-hairline);
+  background: var(--muse-surface-raised);
+}
+.config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--sp-1);
+}
+#configuration h2 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--muse-fg);
+}
+#configuration p {
+  font-size: 12px;
+  color: var(--muse-muted);
+  margin: 4px 0 var(--sp-2);
+  line-height: 1.45;
+}
+#configuration label {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muse-muted);
+  margin: var(--sp-2) 0;
+}
+#configuration input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--muse-bg);
+  color: var(--muse-fg);
+  border: 1px solid var(--muse-hairline);
+  outline: none;
+  box-shadow: none;
+  transition: border-color var(--ease);
+}
+#configuration input:focus,
+#configuration input:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--muse-hairline-focus);
+}
+.config-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: var(--sp-3);
+}
+#probeResult {
+  white-space: pre-wrap;
+  font-size: 11px;
+  font-family: var(--muse-font-mono);
+  color: var(--muse-muted);
+  margin: var(--sp-2) 0 0;
+}
+
+/* Shared Buttons (Single Cursor System) */
+.btn-primary,
+.btn-secondary,
+.btn-ghost {
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  border-radius: var(--r-md);
+  padding: 6px 11px;
+  cursor: pointer;
+  transition: background var(--ease), border-color var(--ease), color var(--ease), opacity var(--ease);
+}
+.btn-primary {
+  border: 1px solid transparent;
+  background: var(--muse-accent);
+  color: var(--muse-on-accent);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--muse-accent-active);
+}
+.btn-secondary {
+  border: 1px solid var(--muse-hairline-strong);
+  background: var(--muse-bg);
+  color: var(--muse-fg);
+}
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--muse-hairline-focus);
+  background: var(--muse-surface-hover);
+}
+.btn-ghost {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muse-muted);
+  padding: 5px 8px;
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--muse-surface-hover);
+  color: var(--muse-fg);
+}
+button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* Keyboard focus outside composer — crisp hairline only, zero blue glow */
+button:focus-visible,
+summary:focus-visible {
+  outline: 1px solid var(--muse-hairline-focus);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+/* ==========================================================================
+   Phase 2: Message List + Code Blocks
+   ========================================================================== */
+main {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--sp-4) var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-height: 80px;
+}
+main > * {
+  flex-shrink: 0;
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* User Prompt Block — Developer-focused neutral hairline surface */
+.msg-user {
+  align-items: stretch;
+}
+.msg-user .bubble {
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--muse-surface-raised);
+  border: 1px solid var(--muse-hairline);
+  color: var(--muse-fg);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* AI Response Prose — Flat on canvas */
+.msg-ai {
+  width: 100%;
+  background: transparent;
+  color: var(--muse-fg-body);
+  font-size: 13px;
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+}
+.msg-ai p {
+  margin: 0 0 10px;
+}
+.msg-ai p:last-child {
+  margin-bottom: 0;
+}
+.msg-ai h3 {
+  margin: 14px 0 6px;
+  font-family: var(--muse-font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  color: var(--muse-fg);
+}
+.msg-ai h4 {
+  margin: 12px 0 4px;
+  font-family: var(--muse-font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--muse-fg);
+}
+.msg-ai ul,
+.msg-ai ol {
+  margin: 4px 0 10px;
+  padding-left: 18px;
+}
+.msg-ai li {
+  margin: 3px 0;
+}
+
+.inline-code {
+  font-family: var(--muse-font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--muse-surface-hover);
+  border: 1px solid var(--muse-hairline-soft);
+  color: var(--muse-fg);
+}
+
+.file-link {
+  font-family: var(--muse-font-mono);
+  font-size: 11.5px;
+  color: var(--muse-fg);
+  text-decoration: none;
+  border: 0;
+  border-bottom: 1px solid var(--muse-hairline-strong);
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  transition: color var(--ease), border-color var(--ease);
+}
+.file-link:hover {
+  color: var(--muse-accent);
+  border-bottom-color: var(--muse-accent);
+}
+
+/* Code Block Card */
+.code-card {
+  flex-shrink: 0;
+  margin: 10px 0;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  border: 1px solid var(--muse-hairline);
+  background: var(--muse-code-bg);
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muse-muted);
+  background: var(--muse-code-head-bg);
+  border-bottom: 1px solid var(--muse-hairline-soft);
+}
+.code-lang {
+  font-family: var(--muse-font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.code-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.code-btn {
+  border: 0;
+  border-radius: var(--r-xs);
+  padding: 2px 6px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--muse-muted);
+  cursor: pointer;
+  transition: background var(--ease), color var(--ease);
+}
+.code-btn:hover {
+  background: var(--muse-surface-hover);
+  color: var(--muse-fg);
+}
+.code-apply-btn {
+  color: var(--muse-fg);
+}
+.code-apply-btn:hover {
+  background: var(--muse-accent);
+  color: var(--muse-on-accent);
+}
+body[data-mode="chat"] .code-apply-btn {
+  display: none;
+}
+
+.code-body {
+  margin: 0;
+  padding: 10px var(--sp-3);
+  overflow-x: auto;
+  font-family: var(--muse-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muse-fg);
+}
+
+.diff-add {
+  display: block;
+  background: var(--muse-diff-add-bg);
+  color: var(--muse-diff-add-fg);
+  margin: 0 -12px;
+  padding: 0 12px;
+}
+.diff-del {
+  display: block;
+  background: var(--muse-diff-del-bg);
+  color: var(--muse-diff-del-fg);
+  margin: 0 -12px;
+  padding: 0 12px;
+}
+
+/* Streaming Indicator */
+.stream-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--muse-muted);
+  font-size: 12px;
+}
+.stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 13px;
+  margin-left: 1px;
+  vertical-align: -2px;
+  background: var(--muse-accent);
+  animation: blink 1s steps(2, start) infinite;
+}
+@keyframes blink {
+  to { visibility: hidden; }
+}
+
+/* Inline Error State */
+.error-inline {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--muse-error) 36%, var(--muse-hairline));
+  background: var(--muse-error-soft);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.error-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+/* ==========================================================================
+   Phase 3: Tool-Call / Progress Cards + Approvals + Checkpoints
+   ========================================================================== */
+.thinking-box {
+  font-size: 12px;
+  color: var(--muse-muted);
+}
+.thinking-box > summary {
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--muse-muted);
+  transition: color var(--ease);
+}
+.thinking-box > summary::-webkit-details-marker {
+  display: none;
+}
+.thinking-box > summary:hover {
+  color: var(--muse-fg);
+}
+.thinking-chevron {
+  display: inline-flex;
+  align-items: center;
+  transition: transform var(--ease);
+  opacity: 0.7;
+}
+.thinking-box[open] > summary .thinking-chevron {
+  transform: rotate(90deg);
+}
+.thinking-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muse-accent);
+  flex-shrink: 0;
+  animation: musePulse 1.4s ease-in-out infinite;
+}
+@keyframes musePulse {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+.thinking-list {
+  margin: 6px 0 0 5px;
+  padding-left: var(--sp-3);
+  border-left: 1px solid var(--muse-hairline-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Single-line Tool-Call Row */
+.step-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.step-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+  font-size: 12px;
+  line-height: 1.35;
+  min-width: 0;
+}
+.step-icon {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muse-muted);
+}
+.step-item.ok .step-icon {
+  color: var(--muse-success);
+}
+.step-item.fail .step-icon {
+  color: var(--muse-error);
+}
+.step-item.running .step-icon {
+  color: var(--muse-fg);
+}
+.step-spinner {
+  animation: museSpin 0.9s linear infinite;
+}
+@keyframes museSpin {
+  to { transform: rotate(360deg); }
+}
+
+.step-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muse-fg-body);
+}
+.step-item.thought .step-text {
+  white-space: normal;
+  color: var(--muse-muted);
+}
+
+/* Inline collapsed "Chi tiết" toggle on the same single line */
+.step-detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  padding: 2px 5px;
+  background: transparent;
+  color: var(--muse-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color var(--ease), background var(--ease);
+}
+.step-detail-toggle:hover {
+  color: var(--muse-fg);
+  background: var(--muse-surface-hover);
+}
+.step-detail-chevron {
+  display: inline-flex;
+  align-items: center;
+  transition: transform var(--ease);
+}
+.step-detail-toggle.open .step-detail-chevron {
+  transform: rotate(90deg);
+}
+
+/* Flat raw JSON view — no nested card chrome */
+.step-detail {
+  margin: 2px 0 4px 21px;
+  padding: 8px 10px;
+  border: 0;
+  border-top: 1px solid var(--muse-hairline-soft);
+  border-bottom: 1px solid var(--muse-hairline-soft);
+  font-family: var(--muse-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--muse-code-bg);
+  color: var(--muse-fg-body);
+}
+.error-text .step-detail {
+  margin-left: 0;
+}
+.error-text .step-detail-toggle {
+  align-self: flex-start;
+  padding-left: 0;
+}
+
+/* Flat inline step error row (no nested rounded card) */
+.step-error-card {
+  margin-left: 21px;
+  padding: 5px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--muse-error) 28%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--muse-error) 28%, transparent);
+  background: var(--muse-error-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.step-error-msg {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muse-fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.step-retry-btn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+/* Inline Approval Block — Single flat container with edge-to-edge hairline bands */
+.approval-card {
+  flex-shrink: 0;
+  border-radius: var(--r-md);
+  border: 1px solid var(--muse-hairline-strong);
+  background: var(--muse-surface-raised);
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.approval-title {
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muse-fg);
+  border-bottom: 1px solid var(--muse-hairline-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.approval-card .code-card {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.approval-sub {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--muse-muted);
+  font-family: var(--muse-font-mono);
+  border-top: 1px solid var(--muse-hairline-soft);
+  overflow-wrap: anywhere;
+}
+.approval-warn {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muse-error);
+  background: var(--muse-error-soft);
+  border-top: 1px solid color-mix(in srgb, var(--muse-error) 28%, transparent);
+}
+.approval-actions {
+  padding: 8px 10px;
+  border-top: 1px solid var(--muse-hairline-soft);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.approval-card.resolved {
+  opacity: 0.68;
+  border-color: var(--muse-hairline);
+}
+
+/* Checkpoint Undo Row */
+.checkpoint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  font-size: 11.5px;
+  color: var(--muse-fg-body);
+  background: transparent;
+  border: 1px solid var(--muse-hairline);
+}
+.checkpoint-row.undone {
+  opacity: 0.55;
+}
+
+/* ==========================================================================
+   Phase 5: Empty State
+   ========================================================================== */
+.empty-state {
+  margin: auto 0;
+  padding: var(--sp-5) 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: var(--sp-4);
+}
+
+.empty-headline {
+  margin: 0;
+  font-family: var(--muse-font-sans);
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--muse-fg);
+  max-width: 280px;
+}
+
+.suggestions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.suggestion-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--muse-hairline);
+  background: transparent;
+  color: var(--muse-fg-body);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: border-color var(--ease), background var(--ease), color var(--ease);
+}
+.suggestion-card:hover {
+  border-color: var(--muse-hairline-strong);
+  background: var(--muse-surface-hover);
+  color: var(--muse-fg);
+}
+.suggestion-text {
+  min-width: 0;
+  flex: 1;
+}
+.suggestion-arrow {
+  flex-shrink: 0;
+  color: var(--muse-muted);
+  transition: transform var(--ease), color var(--ease);
+}
+.suggestion-card:hover .suggestion-arrow {
+  color: var(--muse-fg);
+  transform: translateX(2px);
+}
+
+.empty-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muse-muted);
+  padding-top: var(--sp-1);
+}
+
+/* ==========================================================================
+   Phase 1: Sticky Composer + Compact Mode Pill + @ Mention Menu
+   ========================================================================== */
+.composer-wrap {
+  flex-shrink: 0;
+  position: relative;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border-top: 1px solid var(--muse-hairline);
+  background: var(--muse-bg);
+}
+
+.status-line {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muse-muted);
+  padding: 0 2px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Composer box: 10px radius, 1px muted border, border-darken-only on focus */
+.composer {
+  border: 1px solid var(--muse-hairline);
+  border-radius: var(--r-lg);
+  padding: var(--sp-2) 10px;
+  background: var(--muse-surface-raised);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  outline: none;
+  box-shadow: none;
+  transition: border-color var(--ease);
+}
+.composer:focus,
+.composer:focus-within,
+.composer:focus-visible {
+  border-color: var(--muse-hairline-focus);
+  outline: none;
+  box-shadow: none;
+}
+.composer button:focus,
+.composer button:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.composer .icon-btn:focus-visible {
+  background: var(--muse-surface-hover);
+  color: var(--muse-fg);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+.chips:empty {
+  display: none;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  font-family: var(--muse-font-mono);
+  font-size: 10.5px;
+  background: var(--muse-bg);
+  color: var(--muse-fg-body);
+  border: 1px solid var(--muse-hairline);
+}
+.chip.diag {
+  border-color: color-mix(in srgb, var(--muse-error) 38%, var(--muse-hairline));
+  color: var(--muse-error);
+  background: var(--muse-error-soft);
+  font-family: var(--muse-font-sans);
+}
+.chip-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+.chip-x {
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  padding: 1px;
+  transition: opacity var(--ease);
+}
+.chip-x:hover {
+  opacity: 1;
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  border: 0;
+  margin: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: var(--vscode-input-foreground, var(--muse-fg));
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  min-height: 22px;
+  max-height: 160px;
+  overflow-y: auto;
+  outline: none;
+  box-shadow: none;
+}
+textarea::placeholder {
+  color: var(--muse-muted);
+}
+textarea:focus,
+textarea:focus-within,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.composer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
+/* Compact Mode Pill & Hairline Dropdown (bottom-left of composer) */
+.mode-picker {
+  position: relative;
+}
+.mode-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--muse-hairline-strong);
+  background: var(--muse-surface-strong);
+  color: var(--muse-fg);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  box-shadow: none;
+  transition: background var(--ease), border-color var(--ease), color var(--ease);
+}
+.mode-trigger:hover:not(:disabled) {
+  border-color: var(--muse-hairline-focus);
+}
+.mode-trigger:focus,
+.mode-trigger:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--muse-hairline-focus);
+}
+body[data-mode="turbo"] .mode-trigger .mode-icon {
+  color: var(--muse-accent);
+}
+.mode-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.mode-caret {
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+/* Shadowless hairline dropdown menu */
+.mode-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 124px;
+  padding: 4px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--muse-hairline-strong);
+  background: var(--muse-menu-bg);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 30;
+}
+.mode-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 400;
+  text-align: left;
+  background: transparent;
+  color: var(--muse-muted);
+  cursor: pointer;
+  transition: background var(--ease), color var(--ease), border-color var(--ease);
+}
+.mode-option:hover,
+.mode-option:focus-visible {
+  color: var(--muse-fg);
+  background: var(--muse-surface-hover);
+}
+/* Active mode: visibly darker / more filled than unselected modes */
+.mode-option.active {
+  font-weight: 600;
+  background: var(--muse-mode-active-bg);
+  border-color: var(--muse-hairline-strong);
+  color: var(--muse-fg);
+}
+.mode-option.active .mode-icon {
+  color: var(--muse-fg);
+}
+.mode-option[data-mode="turbo"].active .mode-icon {
+  color: var(--muse-accent);
+}
+
+.composer-hint {
+  flex: 1;
+  font-size: 10.5px;
+  color: var(--muse-muted-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.circle-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-pill);
+  border: 0;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  outline: none;
+  box-shadow: none;
+  transition: background var(--ease), color var(--ease), opacity var(--ease);
+}
+.send-btn {
+  background: var(--muse-accent);
+  color: var(--muse-on-accent);
+}
+.send-btn:hover:not(:disabled) {
+  background: var(--muse-accent-active);
+}
+.send-btn:disabled {
+  background: var(--muse-surface-hover);
+  color: var(--muse-muted);
+  opacity: 0.6;
+  cursor: default;
+}
+.stop-btn {
+  background: var(--muse-error);
+  color: var(--muse-on-accent);
+}
+.stop-btn:hover {
+  opacity: 0.9;
+}
+
+/* @ Mention Dropdown — Hairline only, no shadow */
+.mention-menu {
+  position: absolute;
+  left: var(--sp-3);
+  right: var(--sp-3);
+  bottom: calc(100% - 4px);
+  max-height: 180px;
+  overflow-y: auto;
+  border-radius: var(--r-md);
+  border: 1px solid var(--muse-hairline-strong);
+  background: var(--muse-menu-bg);
+  box-shadow: none;
+  z-index: 20;
+  padding: 4px;
+}
+.mention-item {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--muse-fg-body);
+  font-family: var(--muse-font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background var(--ease), color var(--ease);
+}
+.mention-item:hover,
+.mention-item.active {
+  background: var(--muse-surface-active);
+  color: var(--muse-fg);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 300px) {
+  .composer-hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dot,
+  .step-spinner,
+  .stream-cursor {
+    animation: none;
+  }
+  .composer,
+  .icon-btn,
+  .mode-trigger,
+  .mode-option,
+  .circle-btn,
+  .suggestion-card,
+  .suggestion-arrow,
+  .thinking-chevron,
+  .step-detail-chevron {
+    transition: none;
+  }
+}

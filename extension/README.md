@@ -1,0 +1,27 @@
+# Muse Agent — bản dùng thử
+
+Chat trong VS Code, điều phối backend local (Node tích hợp sẵn hoặc FastAPI), điều khiển Muse qua Playwright và lưu lịch sử SQLite — cài 1 file `.vsix` dùng ngay.
+
+## Mới ở 0.4.1
+
+- Làm rõ quy tắc tách `run_command` khỏi batch `"type": "tools"` trong chế độ `agent`.
+- Lượt sửa định dạng (`format-repair`) gửi kèm lý do cụ thể (`Reason:`) để Muse tự sửa chính xác, không dán lại toàn bộ khung system prompt.
+- Đồng bộ version `0.4.1` giữa extension và backend để tự khởi động lại backend cũ khi nâng cấp VSIX.
+
+## Mới ở 0.4.0
+
+- Đóng gói sẵn Node backend trong file `.vsix` và tự nhận diện Chrome / Microsoft Edge có sẵn trên Windows/macOS/Linux; không cần cài Python hay chạy script setup trên máy người dùng.
+
+## Mới ở 0.3.0
+
+Mã nguồn extension chuyển sang TypeScript strict, biên dịch thành JavaScript trong dist để VS Code chạy. Backend vẫn Python. Demo có lựa chọn Python, TypeScript và JavaScript; mặc định Python. Browser giữ ngôn ngữ của dự án. File tools xử lý các file văn bản Python/TS/HTML/CSS/SQL/JSON/Markdown…; chạy cần runtime/compiler tương ứng. Demo TypeScript dùng Node strip-types, không thay thế kiểm tra kiểu bằng compiler. Bản thử đã kiểm tra Node v24.19.0, Python 3.12 và TypeScript compiler trong dev dependency.
+
+## Mới ở 0.3.1
+
+Dependency, Python venv, mã build và artifact nằm ở thư mục runtime ngoài mã nguồn. Trong bộ mã nguồn, dùng `node scripts/dev.cjs build` hoặc `test` từ gốc dự án; runner tự stage/build ở runtime. Script khởi động backend và cài extension dùng đường dẫn runtime này.
+
+File tools tôn trọng `.gitignore` và `.museignore` tại gốc workspace. Cache, dependency, artifact và thư mục output build bị bỏ qua; danh sách/tìm kiếm vẫn có giới hạn. Chỉ mở thư mục mã nguồn khi dùng coding model, giữ runtime bên ngoài workspace.
+
+## Mới ở 0.2.0
+
+Tác vụ có ID, sự kiện SQLite và ACK; reconnect/heartbeat; journal chống chạy lặp; khôi phục tác vụ theo workspace. Đóng panel chỉ detach, **Dừng** mới cancel. Sau reload bấm **Tiếp tục tác vụ**. Command bị gián đoạn mà không rõ kết quả cần kiểm tra, không tự chạy lại. Muse dùng request ID, schema JSON, một lần sửa định dạng và context tăng dần. Backend phải cùng protocol version 2.

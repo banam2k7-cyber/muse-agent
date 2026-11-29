@@ -1,0 +1,8 @@
+{
+  "version": "2.0.0",
+  "tasks": [{
+    "label": "Muse Agent: build TypeScript", "type": "process", "command": "node",
+    "args": ["scripts/dev.cjs", "build"], "options": {"cwd": "${workspaceFolder}"},
+    "problemMatcher": "$tsc", "group": {"kind": "build", "isDefault": true}
+  }]
+}

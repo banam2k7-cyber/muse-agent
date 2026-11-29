@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "Node16", "moduleResolution": "Node16",
+    "rootDir": "src", "outDir": "dist", "strict": true,
+    "useUnknownInCatchVariables": false, "esModuleInterop": true,
+    "sourceMap": true, "noEmitOnError": true, "skipLibCheck": true,
+    "types": ["node", "vscode"], "forceConsistentCasingInFileNames": true
+  },
+  "include": ["src/**/*.ts"]
+}
