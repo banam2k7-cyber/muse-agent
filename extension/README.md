@@ -2,6 +2,12 @@
 
 Chat trong VS Code, điều phối backend local (Node tích hợp sẵn hoặc FastAPI), điều khiển Muse qua Playwright và lưu lịch sử SQLite — cài 1 file `.vsix` dùng ngay.
 
+## Mới ở 0.4.2
+
+- Thêm banner thông báo bản mới và nút **Cập nhật ngay** ngay trong panel chat (kiểm tra từ GitHub Releases kèm xác thực `SHA256SUMS.txt`).
+- Sau khi cài xong `.vsix`, hiển thị nút **Tải lại ngay** / **Để sau**; nếu cập nhật lỗi, hiển thị nút **Mở GitHub Releases** để tải thủ công.
+- Thêm lệnh **`Muse Agent: Kiểm tra cập nhật`** và cấu hình `museAgent.autoCheckUpdates`.
+
 ## Mới ở 0.4.1
 
 - Làm rõ quy tắc tách `run_command` khỏi batch `"type": "tools"` trong chế độ `agent`.

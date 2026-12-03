@@ -2,6 +2,16 @@
 
 Mọi thay đổi đáng chú ý của **Muse Agent** được ghi lại tại đây.
 
+## [0.4.2] - 2026-12-04
+
+### Mới
+- **Thông báo bản mới & Cập nhật 1-click trong panel chat:**
+  - Tự động kiểm tra bản phát hành mới từ GitHub Releases (`banam2k7-cyber/muse-agent`) với cache 6 giờ + `ETag` (`If-None-Match`) và tự fallback sang `/releases/latest` khi GitHub API bị giới hạn tần suất.
+  - Hiển thị banner ngay dưới header panel chat kèm nút **Cập nhật ngay**, **Xem thay đổi**, **Bỏ qua** và thanh tiến trình khi tải/kiểm tra SHA-256/cài đặt.
+  - Chỉ tải từ các host GitHub tin cậy qua HTTPS, đối chiếu toàn vẹn **SHA-256** theo `SHA256SUMS.txt` trước khi cài `.vsix` trực tiếp bằng VS Code API, và chặn cập nhật khi agent đang chạy tác vụ.
+  - Sau khi cài xong `.vsix`, hiển thị nút **Tải lại ngay** / **Để sau**; nếu tải hoặc cài thất bại, tự hiển thị nút fallback **Mở GitHub Releases** trên trình duyệt.
+  - Thêm lệnh **`Muse Agent: Kiểm tra cập nhật`** (`museAgent.checkUpdates`), nút **Kiểm tra cập nhật** trong mục Cấu hình Muse và setting `museAgent.autoCheckUpdates`.
+
 ## [0.4.1] - 2026-11-29
 
 ### Sửa lỗi & Cải tiến

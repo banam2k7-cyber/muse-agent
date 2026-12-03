@@ -2,7 +2,7 @@
   "name": "muse-agent-trial",
   "displayName": "Muse Agent (Bản dùng thử)",
   "description": "Agent local cho Muse Browser: chat, sửa file, chạy lệnh và lưu lịch sử — cài 1 file VSIX dùng ngay.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "publisher": "local-muse",
   "engines": {
     "vscode": "^1.95.0"
@@ -14,6 +14,7 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onCommand:museAgent.open",
+    "onCommand:museAgent.checkUpdates",
     "onView:museAgent.chatView"
   ],
   "extensionKind": [
@@ -34,6 +35,10 @@
       {
         "command": "museAgent.importToken",
         "title": "Muse Agent: Nhập token backend từ file"
+      },
+      {
+        "command": "museAgent.checkUpdates",
+        "title": "Muse Agent: Kiểm tra cập nhật"
       }
     ],
     "viewsContainers": {
@@ -71,6 +76,11 @@
           "type": "string",
           "default": "",
           "description": "Đường dẫn thư mục mã nguồn Muse Agent (chứa backend/) để tự khởi động server local."
+        },
+        "museAgent.autoCheckUpdates": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tự động kiểm tra bản cập nhật mới từ GitHub Releases khi mở Muse Agent."
         }
       }
     },
@@ -84,7 +94,7 @@
     }
   },
   "scripts": {
-    "test": "npm run build && node --test test/tools.test.js test/client.test.js test/journal.test.js test/multilingual.test.js test/context-ignore.test.js test/safety.test.js test/server.test.js",
+    "test": "npm run build && node --test test/tools.test.js test/client.test.js test/journal.test.js test/multilingual.test.js test/context-ignore.test.js test/safety.test.js test/server.test.js test/updater.test.js",
     "package": "vsce package --allow-missing-repository -o ../artifacts/",
     "test:host": "npm run build && node test/run-host.js",
     "test:live": "npm run build && node test/run-host.js --browser",

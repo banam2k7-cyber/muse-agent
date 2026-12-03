@@ -1,4 +1,5 @@
 import type { AgentMode, AgentStart, BrowserStatus, HistoryResponse, Provider, Session, WebviewMessage } from './types';
+import type { UpdateBannerState } from './updater';
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
@@ -28,6 +29,12 @@ export interface WebviewHostController {
   recoveryKey(): string;
   pushContext(): Promise<void>;
   api<T = Record<string, unknown>>(endpoint: string, method?: string, body?: unknown): Promise<T>;
+  getUpdateState?(): UpdateBannerState;
+  checkUpdates?(force?: boolean): Promise<UpdateBannerState>;
+  installUpdate?(): Promise<void>;
+  reloadWindow?(): Promise<void>;
+  dismissUpdate?(): Promise<void>;
+  openUpdateRelease?(): Promise<void>;
 }
 
 /** Render the sidebar webview HTML with a fresh CSP nonce and asset URIs. */
@@ -126,6 +133,8 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     },
 
     async ready(message) {
+      if (ctrl.getUpdateState) send({ type: 'update', ...ctrl.getUpdateState() });
+      void ctrl.checkUpdates?.(false).catch(() => {});
       const root = await syncBackendState();
       const sid = ctrl.getSessionId();
       if (!message.viewRestored && sid) {
@@ -313,6 +322,29 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     async probe() {
       const result = await ctrl.api('/api/browser/probe', 'POST');
       send({ type: 'probe', ...result });
+    },
+
+    async updateCheck() {
+      const state = await ctrl.checkUpdates?.(true);
+      if (state?.status === 'idle') {
+        send({ type: 'status', message: 'Bạn đang dùng phiên bản mới nhất.' });
+      }
+    },
+
+    async updateInstall() {
+      await ctrl.installUpdate?.();
+    },
+
+    async updateReload() {
+      await ctrl.reloadWindow?.();
+    },
+
+    async updateDismiss() {
+      await ctrl.dismissUpdate?.();
+    },
+
+    async updateOpenRelease() {
+      await ctrl.openUpdateRelease?.();
     },
   };
   const busyBlocked = new Set(['undo', 'start', 'new', 'history', 'saveConfig', 'openBrowser', 'probe']);

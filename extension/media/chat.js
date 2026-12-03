@@ -12,6 +12,7 @@ let lastPrompt = '';
 let attachedPaths = [];
 let emptyTemplate = null;
 let connectionState = { online: false, text: 'Đang kiểm tra kết nối Muse Browser…' };
+let updateState = { status: 'idle' };
 
 const saved = vscode.getState?.();
 let saveTimer;
@@ -85,6 +86,7 @@ function setBusy(value) {
   busy = Boolean(value);
   for (const id of ['new', 'history', 'saveConfig', 'probe', 'attach', 'modeTrigger', 'resume']) $(id).disabled = busy;
   for (const btn of document.querySelectorAll('.retry-btn')) btn.disabled = busy;
+  for (const btn of ($('updateBanner')?.querySelectorAll('.update-install-btn') || [])) btn.disabled = busy;
   if (busy) composer.closeModeMenu();
   $('openBrowser').disabled = busy || openingBrowser;
   const showStop = busy || recoveryAvailable;
@@ -144,7 +146,108 @@ function restoreEmptyState() {
 emptyTemplate = $('messages').querySelector('.empty-state')?.cloneNode(true) || null;
 bindSuggestions(document);
 
+function makeUpdateBtn(label, className, onClick, disabled = false) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'update-btn ' + className;
+  btn.textContent = label;
+  btn.disabled = Boolean(disabled);
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function renderUpdateBanner(state) {
+  updateState = state && typeof state === 'object' ? state : { status: 'idle' };
+  const banner = $('updateBanner');
+  if (!banner) return;
+  const status = updateState.status || 'idle';
+  if (status === 'idle') {
+    banner.hidden = true;
+    banner.removeAttribute('data-state');
+    banner.replaceChildren();
+    return;
+  }
+
+  banner.hidden = false;
+  banner.dataset.state = status;
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'update-banner-text';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'update-banner-title';
+  const subEl = document.createElement('div');
+  subEl.className = 'update-banner-sub';
+  textWrap.appendChild(titleEl);
+  textWrap.appendChild(subEl);
+
+  const actions = document.createElement('div');
+  actions.className = 'update-banner-actions';
+
+  if (status === 'checking') {
+    titleEl.textContent = 'Đang kiểm tra bản mới…';
+    subEl.remove();
+    banner.replaceChildren(textWrap);
+    return;
+  }
+
+  if (status === 'available' && updateState.release) {
+    titleEl.textContent = `Có bản mới v${updateState.release.version}`;
+    subEl.textContent = `Hiện tại: v${updateState.currentVersion || ''}`;
+    const installBtn = makeUpdateBtn('Cập nhật ngay', 'update-btn-primary update-install-btn', () => post('updateInstall'), busy);
+    const notesBtn = makeUpdateBtn('Xem thay đổi', 'update-btn-secondary', () => post('updateOpenRelease'));
+    const dismissBtn = makeUpdateBtn('Bỏ qua', 'update-btn-secondary', () => post('updateDismiss'));
+    actions.append(installBtn, notesBtn, dismissBtn);
+    banner.replaceChildren(textWrap, actions);
+    return;
+  }
+
+  if (status === 'downloading' && updateState.release) {
+    const pct = typeof updateState.percent === 'number' ? ` (${updateState.percent}%)` : '';
+    const stageText = updateState.stage === 'verifying'
+      ? 'Đang kiểm tra SHA-256…'
+      : updateState.stage === 'installing'
+        ? 'Đang cài đặt vào VS Code…'
+        : `Đang tải Muse Agent v${updateState.release.version}${pct}…`;
+    titleEl.textContent = stageText;
+    subEl.textContent = updateState.release.vsixName || '';
+    const progress = document.createElement('progress');
+    progress.className = 'update-progress';
+    if (updateState.stage === 'downloading' && typeof updateState.percent === 'number') {
+      progress.max = 100;
+      progress.value = updateState.percent;
+    }
+    banner.replaceChildren(textWrap, progress);
+    return;
+  }
+
+  if (status === 'installed' && updateState.release) {
+    titleEl.textContent = `Đã cài Muse Agent v${updateState.release.version}`;
+    subEl.textContent = 'Tải lại cửa sổ để áp dụng phiên bản mới.';
+    const reloadBtn = makeUpdateBtn('Tải lại ngay', 'update-btn-primary', () => post('updateReload'));
+    const laterBtn = makeUpdateBtn('Để sau', 'update-btn-secondary', () => post('updateDismiss'));
+    actions.append(reloadBtn, laterBtn);
+    banner.replaceChildren(textWrap, actions);
+    return;
+  }
+
+  if (status === 'error') {
+    titleEl.textContent = 'Cập nhật thất bại';
+    subEl.textContent = updateState.message || 'Không thể tải hoặc cài đặt bản cập nhật.';
+    const openBtn = makeUpdateBtn('Mở GitHub Releases', 'update-btn-primary', () => post('updateOpenRelease'));
+    actions.appendChild(openBtn);
+    if (updateState.release) {
+      actions.appendChild(makeUpdateBtn('Thử lại', 'update-btn-secondary update-install-btn', () => post('updateInstall'), busy));
+    }
+    actions.appendChild(makeUpdateBtn('Đóng', 'update-btn-secondary', () => post('updateDismiss')));
+    banner.replaceChildren(textWrap, actions);
+    return;
+  }
+
+  banner.hidden = true;
+}
+
 for (const id of ['new', 'history', 'probe', 'resume']) $(id).addEventListener('click', () => post(id));
+$('checkUpdate').addEventListener('click', () => post('updateCheck'));
 $('stop').addEventListener('click', () => { renderer.expirePendingApprovals(); post('stop'); });
 $('refresh').addEventListener('click', () => { renderer.setStatus('Đang kết nối backend…'); post('refresh'); });
 $('openBrowser').addEventListener('click', () => {
@@ -376,6 +479,9 @@ window.addEventListener('message', event => {
       break;
     case 'probe':
       $('probeResult').textContent = JSON.stringify(data.counts, null, 2) + '\n' + data.message;
+      break;
+    case 'update':
+      renderUpdateBanner(data);
       break;
     case 'history':
       savedMessages = [];

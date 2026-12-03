@@ -243,6 +243,87 @@ body {
   border-color: var(--muse-hairline-focus);
 }
 
+/* Update Banner */
+.update-banner {
+  margin-top: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--muse-hairline-strong);
+  border-radius: var(--r-sm);
+  background: var(--muse-surface-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.update-banner[data-state="installed"] {
+  border-color: color-mix(in srgb, var(--muse-success) 55%, var(--muse-hairline));
+}
+.update-banner[data-state="error"] {
+  border-color: color-mix(in srgb, var(--muse-error) 55%, var(--muse-hairline));
+  background: var(--muse-error-soft);
+}
+.update-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.update-banner-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muse-fg);
+  line-height: 1.35;
+}
+.update-banner-sub {
+  font-size: 11px;
+  color: var(--muse-muted);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.update-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.update-btn {
+  border-radius: var(--r-xs);
+  padding: 4px 9px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--muse-hairline-strong);
+  transition: background var(--ease), border-color var(--ease), opacity var(--ease);
+}
+.update-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.update-btn-primary {
+  background: var(--muse-accent);
+  color: var(--muse-on-accent);
+  border-color: transparent;
+}
+.update-btn-primary:hover:not(:disabled) {
+  background: var(--muse-accent-active);
+}
+.update-btn-secondary {
+  background: transparent;
+  color: var(--muse-fg-body);
+}
+.update-btn-secondary:hover:not(:disabled) {
+  background: var(--muse-surface-hover);
+  border-color: var(--muse-hairline-focus);
+}
+.update-progress {
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  accent-color: var(--muse-accent);
+}
+
 /* Configuration Drawer */
 #configuration {
   flex-shrink: 0;
@@ -300,6 +381,7 @@ body {
 }
 .config-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: var(--sp-3);
 }

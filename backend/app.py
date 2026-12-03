@@ -21,9 +21,9 @@ def _read_package_version() -> str:
     pkg_path = Path(__file__).resolve().parent.parent / "extension" / "package.json"
     try:
         data = json.loads(pkg_path.read_text("utf-8"))
-        return str(data.get("version") or "0.4.1")
+        return str(data.get("version") or "0.4.2")
     except Exception:
-        return "0.4.1"
+        return "0.4.2"
 
 
 class SelectionContext(BaseModel):

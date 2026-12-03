@@ -10,6 +10,7 @@ import { collectEditorContext } from './editor-context';
 import { isDangerousCommand } from './safety';
 import { ApprovalManager } from './approvals';
 import { createMessageHandler, renderWebviewHtml } from './webview-host';
+import { UpdateManager, type UpdateCache } from './updater';
 
 let view: vscode.WebviewView | undefined, running: AgentConnection | undefined;
 let currentRoot = '', sessionId: string | undefined;
@@ -20,6 +21,8 @@ let currentRunMode: AgentMode = 'agent';
 let extensionContext: vscode.ExtensionContext, output: vscode.OutputChannel;
 let checkpointWrites = Promise.resolve();
 let contextTimer: NodeJS.Timeout | undefined;
+let updateTimer: NodeJS.Timeout | undefined;
+let updater: UpdateManager | undefined;
 const approvals = new ApprovalManager();
 
 function normalizeFsPath(p: string) { return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p); }
@@ -202,6 +205,12 @@ async function initializeView(webviewView: vscode.WebviewView) {
     recoveryKey,
     pushContext,
     api,
+    getUpdateState: () => updater?.getState() || { status: 'idle' },
+    checkUpdates: force => updater ? updater.checkForUpdates({ force }) : Promise.resolve({ status: 'idle' }),
+    installUpdate: () => updater ? updater.installUpdate() : Promise.resolve(),
+    reloadWindow: () => updater ? updater.reloadWindow() : Promise.resolve(),
+    dismissUpdate: () => updater ? updater.dismiss() : Promise.resolve(),
+    openUpdateRelease: () => updater ? updater.openReleases() : Promise.resolve(),
   });
   let disposeSub: vscode.Disposable | undefined;
   const messageSub = webview.onDidReceiveMessage(message => handle(message).catch(error => {
@@ -220,6 +229,29 @@ export function activate(context: vscode.ExtensionContext) {
   extensionContext = context;
   output = vscode.window.createOutputChannel('Muse Agent');
   context.subscriptions.push(output);
+  updater = new UpdateManager({
+    currentVersion: String(context.extension.packageJSON?.version || '0.0.0'),
+    storageDir: context.globalStorageUri.fsPath,
+    autoCheckEnabled: () =>
+      config().get<boolean>('autoCheckUpdates', true) &&
+      !process.env.MUSE_TEST_BASE &&
+      process.env.MUSE_DISABLE_UPDATE_CHECK !== '1',
+    isBusy: () => Boolean(running || starting),
+    getCache: () => context.globalState.get<UpdateCache>('updateCache'),
+    setCache: async cache => { await context.globalState.update('updateCache', cache); },
+    installVsix: async vsixPath => {
+      await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(vsixPath));
+    },
+    reloadWindow: async () => {
+      await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    },
+    openExternalUrl: async url => {
+      await vscode.env.openExternal(vscode.Uri.parse(url));
+    },
+    onStateChange: state => { send({ type: 'update', ...state }); },
+    onBusyBlocked: message => { send({ type: 'status', message }); },
+    log: line => output.appendLine('[Updater] ' + line),
+  });
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
     if (!currentRoot) return;
     const folders = vscode.workspace.workspaceFolders || [];
@@ -246,6 +278,20 @@ export function activate(context: vscode.ExtensionContext) {
     await context.secrets.store('backendToken', value);
     vscode.window.showInformationMessage('Đã lưu token vào SecretStorage của VS Code.');
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('museAgent.checkUpdates', async () => {
+    await vscode.commands.executeCommand('museAgent.chatView.focus').then(undefined, () => {});
+    if (!updater) return;
+    const state = await updater.checkForUpdates({ force: true });
+    if (state.status === 'idle') {
+      if (view) send({ type: 'status', message: 'Bạn đang dùng phiên bản mới nhất.' });
+      else vscode.window.showInformationMessage(`Muse Agent v${context.extension.packageJSON?.version || ''} đang là phiên bản mới nhất.`);
+    }
+  }));
+  if (!process.env.MUSE_TEST_BASE && process.env.MUSE_DISABLE_UPDATE_CHECK !== '1') {
+    updateTimer = setTimeout(() => {
+      void updater?.checkForUpdates({ force: false }).catch(() => {});
+    }, 3000);
+  }
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
   status.text = '$(comment-discussion) Muse Agent';
   status.command = 'museAgent.open';
@@ -257,6 +303,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 export async function deactivate() {
   if (contextTimer) { clearTimeout(contextTimer); contextTimer = undefined; }
+  if (updateTimer) { clearTimeout(updateTimer); updateTimer = undefined; }
   runAutoApprove = false;
   approvals.cancelPending();
   running?.detach();
