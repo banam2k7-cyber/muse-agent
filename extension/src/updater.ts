@@ -9,7 +9,8 @@ export const GITHUB_REPO = 'muse-agent';
 export const RELEASES_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
 export const LATEST_RELEASE_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 export const LATEST_API_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
-export const DEFAULT_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const DEFAULT_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+export const DEFAULT_POLL_INTERVAL_MS = 10 * 60 * 1000;
 export const MAX_VSIX_BYTES = 100 * 1024 * 1024;
 export const MAX_SHA_BYTES = 64 * 1024;
 export const TRUSTED_HOSTS = new Set([
@@ -542,6 +543,7 @@ export class UpdateManager {
   private state: UpdateBannerState = { status: 'idle' };
   private checkInFlight: Promise<UpdateBannerState> | undefined;
   private checkInFlightForce = false;
+  private checkedThisSession = false;
 
   constructor(private readonly host: UpdateHost) {}
 
@@ -549,9 +551,22 @@ export class UpdateManager {
     return this.state;
   }
 
+  private isSameState(a: UpdateBannerState, b: UpdateBannerState): boolean {
+    if (a.status !== b.status) return false;
+    if (a.status === 'idle' || a.status === 'checking') return true;
+    if (a.status === 'available' && b.status === 'available') {
+      return a.currentVersion === b.currentVersion && a.release.version === b.release.version;
+    }
+    if (a.status === 'installed' && b.status === 'installed') {
+      return a.currentVersion === b.currentVersion && a.release.version === b.release.version;
+    }
+    return false;
+  }
+
   private emit(next: UpdateBannerState): UpdateBannerState {
+    const unchanged = this.isSameState(this.state, next);
     this.state = next;
-    this.host.onStateChange(next);
+    if (!unchanged) this.host.onStateChange(next);
     return next;
   }
 
@@ -569,9 +584,14 @@ export class UpdateManager {
     return this.emit({ status: 'idle' });
   }
 
-  async checkForUpdates(options: { force?: boolean } = {}): Promise<UpdateBannerState> {
+  async checkForUpdates(options: { force?: boolean; bypassCache?: boolean; oncePerSession?: boolean } = {}): Promise<UpdateBannerState> {
     const force = Boolean(options.force);
-    if (this.state.status === 'downloading' || this.state.status === 'installed') {
+    const shouldBypassCache = Boolean(options.bypassCache) && !(options.oncePerSession && this.checkedThisSession);
+    if (
+      this.state.status === 'downloading' ||
+      this.state.status === 'installed' ||
+      (!force && this.state.status === 'error')
+    ) {
       return this.state;
     }
     if (!force && !this.host.autoCheckEnabled()) {
@@ -580,7 +600,7 @@ export class UpdateManager {
 
     const cache = this.host.getCache();
     const intervalMs = this.host.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
-    if (!force && cache && this.now() - cache.checkedAt < intervalMs) {
+    if (!force && !shouldBypassCache && cache && this.now() - cache.checkedAt < intervalMs) {
       return this.surfaceCachedRelease(cache.latest, false, cache);
     }
 
@@ -606,6 +626,7 @@ export class UpdateManager {
         });
 
         const checkedAt = this.now();
+        this.checkedThisSession = true;
         if (result.notModified) {
           const nextCache: UpdateCache = {
             ...(cache || {}),

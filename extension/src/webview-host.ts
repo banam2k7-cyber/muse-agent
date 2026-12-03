@@ -151,6 +151,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     },
 
     async refresh() {
+      void ctrl.checkUpdates?.(false).catch(() => {});
       await syncBackendState();
       syncRunState();
     },

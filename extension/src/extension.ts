@@ -10,7 +10,7 @@ import { collectEditorContext } from './editor-context';
 import { isDangerousCommand } from './safety';
 import { ApprovalManager } from './approvals';
 import { createMessageHandler, renderWebviewHtml } from './webview-host';
-import { UpdateManager, type UpdateCache } from './updater';
+import { UpdateManager, DEFAULT_POLL_INTERVAL_MS, type UpdateCache } from './updater';
 
 let view: vscode.WebviewView | undefined, running: AgentConnection | undefined;
 let currentRoot = '', sessionId: string | undefined;
@@ -22,6 +22,7 @@ let extensionContext: vscode.ExtensionContext, output: vscode.OutputChannel;
 let checkpointWrites = Promise.resolve();
 let contextTimer: NodeJS.Timeout | undefined;
 let updateTimer: NodeJS.Timeout | undefined;
+let updatePollTimer: NodeJS.Timeout | undefined;
 let updater: UpdateManager | undefined;
 const approvals = new ApprovalManager();
 
@@ -217,9 +218,15 @@ async function initializeView(webviewView: vscode.WebviewView) {
     send({ type: 'error', message: error.message });
     if (!running && !starting) send({ type: 'busy', value: false });
   }));
+  const visibilitySub = webviewView.onDidChangeVisibility(() => {
+    if (webviewView.visible && updater) {
+      void updater.checkForUpdates({ force: false }).catch(() => {});
+    }
+  });
   disposeSub = webviewView.onDidDispose(() => {
     if (contextTimer) { clearTimeout(contextTimer); contextTimer = undefined; }
     messageSub.dispose();
+    visibilitySub.dispose();
     disposeSub?.dispose();
     if (view === webviewView) { runAutoApprove = false; starting = false; approvals.cancelPending(); running?.detach(); view = undefined; }
   });
@@ -289,8 +296,13 @@ export function activate(context: vscode.ExtensionContext) {
   }));
   if (!process.env.MUSE_TEST_BASE && process.env.MUSE_DISABLE_UPDATE_CHECK !== '1') {
     updateTimer = setTimeout(() => {
+      void updater?.checkForUpdates({ force: false, bypassCache: true, oncePerSession: true }).catch(() => {});
+    }, 1500);
+    updateTimer.unref?.();
+    updatePollTimer = setInterval(() => {
       void updater?.checkForUpdates({ force: false }).catch(() => {});
-    }, 3000);
+    }, DEFAULT_POLL_INTERVAL_MS);
+    updatePollTimer.unref?.();
   }
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
   status.text = '$(comment-discussion) Muse Agent';
@@ -304,6 +316,7 @@ export function activate(context: vscode.ExtensionContext) {
 export async function deactivate() {
   if (contextTimer) { clearTimeout(contextTimer); contextTimer = undefined; }
   if (updateTimer) { clearTimeout(updateTimer); updateTimer = undefined; }
+  if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = undefined; }
   runAutoApprove = false;
   approvals.cancelPending();
   running?.detach();

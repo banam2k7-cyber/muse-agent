@@ -466,3 +466,142 @@ test('UpdateManager guards forced check during background check and ignores dism
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('UpdateManager bypassCache checks GitHub immediately with ETag and surfaces new release', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-updater-bypass-'));
+  try {
+    let seenEtag;
+    let phase = '304';
+    await withHttpServer((req, res) => {
+      if (req.url === '/api/latest') {
+        seenEtag = req.headers['if-none-match'];
+        if (phase === '304' && seenEtag === '"old-tag"') {
+          res.writeHead(304, { ETag: '"old-tag"' });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"new-tag"' });
+        res.end(
+          JSON.stringify({
+            tag_name: 'v0.7.0',
+            html_url: `http://${req.headers.host}/releases/tag/v0.7.0`,
+            assets: [
+              { name: 'muse-agent-trial-0.7.0.vsix', browser_download_url: `http://${req.headers.host}/muse-agent-trial-0.7.0.vsix` },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    }, async baseUrl => {
+      let cache = {
+        checkedAt: 9_999_900,
+        etag: '"old-tag"',
+        latest: null,
+        dismissedVersion: '0.6.5',
+      };
+      const mgr = new UpdateManager({
+        currentVersion: '0.4.1',
+        storageDir: tmpDir,
+        autoCheckEnabled: () => true,
+        isBusy: () => false,
+        getCache: () => cache,
+        setCache: async next => { cache = next; },
+        installVsix: async () => {},
+        reloadWindow: async () => {},
+        openExternalUrl: async () => {},
+        onStateChange: () => {},
+        now: () => 10_000_000,
+        checkIntervalMs: 300_000,
+        apiUrl: `${baseUrl}/api/latest`,
+        allowUnsafeHosts: true,
+      });
+
+      const s1 = await mgr.checkForUpdates({ force: false, bypassCache: true });
+      assert.equal(seenEtag, '"old-tag"');
+      assert.equal(s1.status, 'idle');
+
+      phase = 'new';
+      const s2 = await mgr.checkForUpdates({ force: false, bypassCache: true });
+      assert.equal(s2.status, 'available');
+      assert.equal(s2.release.version, '0.7.0');
+
+      await mgr.dismiss();
+      assert.equal(mgr.getState().status, 'idle');
+      const s3 = await mgr.checkForUpdates({ force: false, bypassCache: true });
+      assert.equal(s3.status, 'idle');
+    });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('UpdateManager preserves error on background check, respects oncePerSession, and deduplicates state emissions', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-updater-refine-'));
+  try {
+    let apiHits = 0;
+    await withHttpServer((req, res) => {
+      if (req.url === '/api/latest') {
+        apiHits += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"t8"' });
+        res.end(
+          JSON.stringify({
+            tag_name: 'v0.8.0',
+            html_url: `http://${req.headers.host}/releases/tag/v0.8.0`,
+            assets: [
+              { name: 'muse-agent-trial-0.8.0.vsix', browser_download_url: `http://${req.headers.host}/muse-agent-trial-0.8.0.vsix` },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    }, async baseUrl => {
+      let cache;
+      const emitted = [];
+      const mgr = new UpdateManager({
+        currentVersion: '0.4.1',
+        storageDir: tmpDir,
+        autoCheckEnabled: () => true,
+        isBusy: () => false,
+        getCache: () => cache,
+        setCache: async next => { cache = next; },
+        installVsix: async () => { throw new Error('boom'); },
+        reloadWindow: async () => {},
+        openExternalUrl: async () => {},
+        onStateChange: s => emitted.push(s.status),
+        now: () => 20_000_000,
+        checkIntervalMs: 300_000,
+        apiUrl: `${baseUrl}/api/latest`,
+        allowUnsafeHosts: true,
+      });
+
+      await mgr.checkForUpdates({ force: false, bypassCache: true, oncePerSession: true });
+      assert.equal(apiHits, 1);
+
+      // Second startup check with oncePerSession uses cache and does not re-hit network or re-emit 'available'
+      const emittedCountBefore = emitted.length;
+      await mgr.checkForUpdates({ force: false, bypassCache: true, oncePerSession: true });
+      assert.equal(apiHits, 1);
+      assert.equal(emitted.length, emittedCountBefore);
+
+      // Trigger error state (missing SHA256SUMS.txt in this mock release)
+      await mgr.installUpdate();
+      assert.equal(mgr.getState().status, 'error');
+
+      // Background check must preserve error state
+      const afterBg = await mgr.checkForUpdates({ force: false, bypassCache: true });
+      assert.equal(afterBg.status, 'error');
+      assert.equal(apiHits, 1);
+
+      // Forced check still recovers to available
+      const afterForce = await mgr.checkForUpdates({ force: true });
+      assert.equal(afterForce.status, 'available');
+      assert.equal(apiHits, 2);
+    });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
