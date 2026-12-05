@@ -7,6 +7,9 @@ import { BrowserProvider, DemoProvider } from './providers';
 import type { Action } from './protocol';
 import { Store, TERMINAL_STATES, type RunRecord } from './store';
 
+import { DEFAULT_MAX_STEPS_BY_MODE, MAX_STEPS_CAP } from '../limits';
+export { DEFAULT_MAX_STEPS_BY_MODE, MAX_STEPS_CAP } from '../limits';
+
 export interface StartMessage {
   type: 'start';
   prompt: string;
@@ -55,8 +58,12 @@ export function validateStartMessage(raw: unknown): StartMessage {
   const demoLanguage = obj.demo_language === undefined ? 'javascript' : obj.demo_language;
   if (demoLanguage !== 'javascript' && demoLanguage !== 'python' && demoLanguage !== 'typescript') throw new Error('demo_language không hợp lệ');
 
-  const maxSteps = obj.max_steps === undefined ? 20 : obj.max_steps;
-  if (typeof maxSteps !== 'number' || !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 40) throw new Error('max_steps không hợp lệ');
+  const maxSteps = obj.max_steps === undefined || obj.max_steps === null
+    ? DEFAULT_MAX_STEPS_BY_MODE[mode]
+    : obj.max_steps;
+  if (typeof maxSteps !== 'number' || !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > MAX_STEPS_CAP) {
+    throw new Error('max_steps không hợp lệ');
+  }
 
   const environment = obj.environment === undefined ? null : obj.environment;
   if (environment !== null && (typeof environment !== 'string' || environment.length > 120)) throw new Error('environment không hợp lệ');
@@ -525,7 +532,21 @@ export class RunManager {
           }
         }
       }
-      throw new Error(`Đã đạt giới hạn ${start.max_steps} bước`);
+      const pauseMsg = `Đã tạm dừng sau ${start.max_steps} bước. Kiểm tra thay đổi rồi bấm Tiếp tục nếu muốn chạy tiếp.`;
+      this.store.add(sessionId, 'system', {
+        kind: 'step_limit',
+        steps: start.max_steps,
+        mode: start.mode,
+        message: pauseMsg,
+      });
+      this.emit(runId, {
+        type: 'step_limit',
+        steps: start.max_steps,
+        mode: start.mode,
+        message: pauseMsg,
+      });
+      this.state(runId, 'completed', `Đã tạm dừng sau ${start.max_steps} bước.`);
+      return;
     } catch (err) {
       if ((err as Error)?.name === 'AbortError' || rt.aborter.signal.aborted) {
         wasCancelled = true;

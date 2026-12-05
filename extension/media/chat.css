@@ -686,6 +686,68 @@ body[data-mode="chat"] .code-apply-btn {
   gap: var(--sp-1);
 }
 
+/* Neutral Step-Limit Checkpoint Card */
+.step-limit-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: 9px 11px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--muse-hairline-strong);
+  background: var(--muse-surface-raised);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.step-limit-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.step-limit-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  color: var(--muse-muted);
+}
+.step-limit-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.step-limit-title {
+  font-weight: 600;
+  color: var(--muse-fg);
+}
+.step-limit-msg {
+  font-size: 11.5px;
+  color: var(--muse-fg-body);
+}
+.step-limit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.step-limit-note {
+  font-size: 11.5px;
+  color: var(--muse-muted);
+}
+.step-limit-card.resolved {
+  opacity: 0.72;
+  border-color: var(--muse-hairline);
+}
+
 /* ==========================================================================
    Phase 3: Tool-Call / Progress Cards + Approvals + Checkpoints
    ========================================================================== */

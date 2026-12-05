@@ -20,6 +20,8 @@ const {
   buildModeUpgradePrompt,
 } = require('../dist/server/protocol');
 const { createServer } = require('../dist/server/app');
+const { DEFAULT_MAX_STEPS_BY_MODE, MAX_STEPS_CAP, validateStartMessage } = require('../dist/server/runs');
+const { normalizeMaxStepsSetting, resolveMaxSteps } = require('../dist/limits');
 const { connectAgent, request } = require('../dist/client');
 const { ToolJournal } = require('../dist/journal');
 const { WorkspaceTools } = require('../dist/tools');
@@ -541,6 +543,82 @@ test('reconnect() and executor_busy lease: concurrent resume gets code executor_
     await conn.done;
     assert.equal(doneInfo?.terminal, true);
     assert.equal(errs.length, 0);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('max_steps mode defaults and step_limit checkpoint completion', async () => {
+  assert.equal(normalizeMaxStepsSetting(0), 0);
+  assert.equal(normalizeMaxStepsSetting(-3), 0);
+  assert.equal(normalizeMaxStepsSetting(Number.NaN), 0);
+  assert.equal(normalizeMaxStepsSetting(35), 35);
+  assert.equal(normalizeMaxStepsSetting(99), 50);
+  assert.equal(resolveMaxSteps('chat', 0), 10);
+  assert.equal(resolveMaxSteps('edit', 0), 20);
+  assert.equal(resolveMaxSteps('agent', 0), 30);
+  assert.equal(resolveMaxSteps('chat', 42), 42);
+  assert.equal(resolveMaxSteps('agent', 80), 50);
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-step-limit-'));
+  const workspace = path.join(tmp, 'ws');
+  await fs.mkdir(workspace, { recursive: true });
+  const base = {
+    type: 'start',
+    prompt: 'Kiểm tra bước',
+    workspace,
+    provider: 'demo',
+    protocol_version: 2,
+    client_id: 'client-step-limit-01',
+    submission_id: 'sub-step-limit-00001',
+  };
+  assert.equal(validateStartMessage({ ...base, mode: 'chat' }).max_steps, DEFAULT_MAX_STEPS_BY_MODE.chat);
+  assert.equal(validateStartMessage({ ...base, mode: 'edit' }).max_steps, DEFAULT_MAX_STEPS_BY_MODE.edit);
+  assert.equal(validateStartMessage({ ...base, mode: 'agent' }).max_steps, DEFAULT_MAX_STEPS_BY_MODE.agent);
+  assert.equal(validateStartMessage({ ...base, mode: 'agent', max_steps: MAX_STEPS_CAP }).max_steps, 50);
+  assert.throws(() => validateStartMessage({ ...base, max_steps: 0 }), /max_steps/);
+  assert.throws(() => validateStartMessage({ ...base, max_steps: MAX_STEPS_CAP + 1 }), /max_steps/);
+
+  const settings = new Settings(path.join(tmp, 'data'));
+  const loopProvider = {
+    async generate(_history, _step, requestId) {
+      return {
+        type: 'tool',
+        tool: 'list_files',
+        args: { path: '.' },
+        calls: null,
+        message: 'Liệt kê file',
+        protocol_version: 2,
+        request_id: requestId,
+      };
+    },
+  };
+  const srv = createServer({ settings, providerOverride: loopProvider, graceMs: 3000 });
+  const port = await srv.start(0, '127.0.0.1');
+  try {
+    const events = [];
+    const errs = [];
+    const conn = connectAgent(`http://127.0.0.1:${port}`, settings.token, {
+      prompt: 'Chạy 1 bước rồi tạm dừng',
+      workspace,
+      provider: 'demo',
+      mode: 'agent',
+      max_steps: 1,
+    }, {
+      onEvent: ev => events.push(ev),
+      onError: err => errs.push(err.message),
+      execute: async () => ({ ok: true, files: [] }),
+    });
+    await conn.done;
+    assert.equal(errs.length, 0);
+    assert.equal(events.some(ev => ev.type === 'step_limit' && ev.steps === 1), true);
+    assert.equal(events.some(ev => ev.type === 'error'), false);
+    const done = events.find(ev => ev.type === 'done');
+    assert.equal(done?.state, 'completed');
+    const sid = events.find(ev => ev.type === 'session')?.session_id;
+    const hist = await request(`http://127.0.0.1:${port}`, settings.token, `/api/sessions/${sid}?workspace=${encodeURIComponent(workspace)}`);
+    assert.equal(hist.events.some(ev => ev.role === 'system' && ev.data?.kind === 'step_limit'), true);
   } finally {
     await srv.stop();
     await fs.rm(tmp, { recursive: true, force: true });

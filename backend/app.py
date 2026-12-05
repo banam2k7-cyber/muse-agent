@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .config import BrowserSettings, Settings
 from .database import Database, normalize_workspace
@@ -21,9 +21,9 @@ def _read_package_version() -> str:
     pkg_path = Path(__file__).resolve().parent.parent / "extension" / "package.json"
     try:
         data = json.loads(pkg_path.read_text("utf-8"))
-        return str(data.get("version") or "0.4.2")
+        return str(data.get("version") or "0.4.3")
     except Exception:
-        return "0.4.2"
+        return "0.4.3"
 
 
 class SelectionContext(BaseModel):
@@ -49,6 +49,10 @@ class AttachedFile(BaseModel):
     content: str = Field(max_length=24000)
 
 
+DEFAULT_MAX_STEPS_BY_MODE: dict[str, int] = {"chat": 10, "edit": 20, "agent": 30}
+MAX_STEPS_CAP = 50
+
+
 class StartMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["start"]
@@ -64,11 +68,17 @@ class StartMessage(BaseModel):
     attached_files: list[AttachedFile] | None = Field(default=None, max_length=5)
     workspace_files: list[Annotated[str, Field(max_length=500)]] | None = Field(default=None, max_length=80)
     project_instructions: str | None = Field(default=None, max_length=4500)
-    max_steps: int = Field(default=20, ge=1, le=40)
+    max_steps: int | None = Field(default=None, ge=1, le=MAX_STEPS_CAP)
     protocol_version: Literal[2]
     client_id: str = Field(min_length=16, max_length=100)
     submission_id: str = Field(min_length=16, max_length=100)
     demo_language: Literal['javascript', 'python', 'typescript'] = 'javascript'
+
+    @model_validator(mode="after")
+    def _resolve_max_steps(self) -> "StartMessage":
+        if self.max_steps is None:
+            self.max_steps = DEFAULT_MAX_STEPS_BY_MODE[self.mode]
+        return self
 
 
 def create_app(settings: Settings | None = None, provider_override=None):

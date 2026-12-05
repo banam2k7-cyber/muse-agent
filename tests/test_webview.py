@@ -155,6 +155,29 @@ def test_shipped_chat_ui(tmp_path):
             page.evaluate("window.emit({type:'final',message:'<img src=x onerror=alert(1)>'})")
             assert page.locator("#messages img").count() == 0
 
+            # Step-limit checkpoint renders neutral card with "Tiếp tục" (not an error card) and resolves on continue
+            err_count_before = page.locator(".error-inline").count()
+            page.evaluate("window.emit({type:'step_limit',steps:30,mode:'agent',message:'Đã tạm dừng sau 30 bước.'})")
+            page.evaluate("window.emit({type:'done'})")
+            assert page.locator(".error-inline").count() == err_count_before
+            assert page.locator(".step-limit-card").count() == 1
+            cont_btn = page.get_by_role("button", name="Tiếp tục")
+            assert cont_btn.is_visible() and cont_btn.is_enabled()
+            cont_btn.click()
+            cont_sent = page.evaluate("window.sent.at(-1)")
+            assert cont_sent["type"] == "start"
+            assert cont_sent["isContinue"] is True
+            page.evaluate("window.emit({type:'user',message:window.sent.at(-1).prompt})")
+            assert page.locator(".step-limit-card.resolved .step-limit-note").last.text_content() == "Đã tiếp tục."
+            page.evaluate("window.emit({type:'done'})")
+
+            # Manual user prompt after an unresolved step_limit resolves it as "Đã bỏ qua."
+            page.evaluate("window.emit({type:'step_limit',steps:10,mode:'chat',message:'Tạm dừng.'})")
+            page.evaluate("window.emit({type:'done'})")
+            page.evaluate("window.emit({type:'user',message:'Câu hỏi mới'})")
+            assert page.locator(".step-limit-card.resolved .step-limit-note").last.text_content() == "Đã bỏ qua."
+            page.evaluate("window.emit({type:'done'})")
+
             # Unresolved approval card expires cleanly on done, and error emitted while busy still renders Retry
             page.evaluate("window.emit({type:'approval_request',id:'appr-stale',kind:'command',command:'echo hi',cwd:'.',timeout:10})")
             page.evaluate("window.emit({type:'error',message:'Mất kết nối tạm thời',detail:'Traceback: mock detail'})")
@@ -178,10 +201,14 @@ def test_shipped_chat_ui(tmp_path):
             page.keyboard.press("Escape")
             assert page.locator("#configuration").is_hidden()
 
+            page.evaluate("window.emit({type:'settings',maxSteps:35})")
+            assert page.locator("#max_steps").input_value() == "35"
             page.get_by_role("button", name="Cấu hình").click()
             page.locator("#response_selector").fill(".assistant-message")
+            page.locator("#max_steps").fill("40")
             page.get_by_role("button", name="Lưu cấu hình").click()
             assert page.evaluate("window.sent.at(-1).config.response_selector") == ".assistant-message"
+            assert page.evaluate("window.sent.at(-1).maxSteps") == 40
             page.get_by_role("button", name="Đóng cấu hình").click()
 
             # Diff highlighting only applies to explicit diff/patch fences, not YAML lists
@@ -199,7 +226,7 @@ def test_shipped_chat_ui(tmp_path):
             reload_page.route("**/bridge.js", lambda route: route.fulfill(
                 content_type="application/javascript",
                 body="""
-                window.__persisted = { mode: 'chat', messages: [{ kind: 'user', text: 'persisted msg' }], seen: [] };
+                window.__persisted = { mode: 'chat', messages: [{ kind: 'user', text: 'persisted msg' }, { kind: 'step_limit', steps: 10, text: 'Tạm dừng.', resolved: true, note: 'Đã bỏ qua.' }], seen: [] };
                 window.acquireVsCodeApi = () => ({
                   postMessage: () => {},
                   getState: () => window.__persisted,
@@ -209,8 +236,9 @@ def test_shipped_chat_ui(tmp_path):
             ))
             reload_page.goto(f"http://127.0.0.1:{server.server_port}/index.html")
             assert reload_page.locator(".msg-user").text_content() == "persisted msg"
+            assert reload_page.locator(".step-limit-card.resolved .step-limit-note").text_content() == "Đã bỏ qua."
             reload_page.evaluate("composer.setMode('agent')")
-            assert len(reload_page.evaluate("window.__persisted.messages")) == 1
+            assert len(reload_page.evaluate("window.__persisted.messages")) == 2
             reload_page.close()
 
             artifacts = Path(os.environ.get('MUSE_AGENT_DEV_HOME', project.parent / (project.name + '-runtime'))) / 'artifacts'

@@ -11,9 +11,9 @@ import { Store, TERMINAL_STATES, normalizeWorkspacePath } from './store';
 function readPackageVersion(): string {
   try {
     const pkg = JSON.parse(fsSync.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')) as { version?: string };
-    return pkg.version || '0.4.2';
+    return pkg.version || '0.4.3';
   } catch {
-    return '0.4.2';
+    return '0.4.3';
   }
 }
 

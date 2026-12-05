@@ -127,7 +127,7 @@
   }
 
   function createRenderer(ctx) {
-    const { $, getBusy, getSavedMessages, getLastPrompt, setLastPrompt, save, post, renderMarkdown, buildCodeCard, retryWithPrompt } = ctx;
+    const { $, getBusy, getSavedMessages, getLastPrompt, setLastPrompt, save, post, renderMarkdown, buildCodeCard, retryWithPrompt, continueFromStepLimit } = ctx;
     let activeThinking = null;
     let streamingEl = null;
     let lastStreamPreview = '';
@@ -427,10 +427,38 @@
       activeThinking = null;
     }
 
-    function addUserMessage(text, persist = true) {
+    function resolveStepLimitCards(noteText = '') {
+      let changed = false;
+      for (const card of $('messages').querySelectorAll('.step-limit-card:not(.resolved)')) {
+        card.classList.add('resolved');
+        const actions = card.querySelector('.step-limit-actions');
+        if (actions) {
+          actions.replaceChildren();
+          if (noteText) {
+            const note = document.createElement('span');
+            note.className = 'step-limit-note';
+            note.textContent = noteText;
+            actions.append(note);
+          }
+        }
+        changed = true;
+      }
+      const savedMessages = getSavedMessages();
+      for (const item of savedMessages) {
+        if (item && item.kind === 'step_limit' && !item.resolved) {
+          item.resolved = true;
+          if (noteText) item.note = noteText;
+          changed = true;
+        }
+      }
+      if (changed) save();
+    }
+
+    function addUserMessage(text, persist = true, stepLimitNote = 'Đã tiếp tục.') {
       clearEmpty();
       finalizeThinking();
       removeStreaming();
+      if (persist) resolveStepLimitCards(stepLimitNote);
       if (text) setLastPrompt(text);
       if (persist) { getSavedMessages().push({ kind: 'user', text }); save(); }
       const wrap = document.createElement('article');
@@ -483,6 +511,67 @@
         retry.addEventListener('click', () => retryWithPrompt(promptSnapshot));
         card.append(retry);
       }
+      $('messages').append(card);
+      pruneOldDomTurns();
+      if (persist) scrollBottom();
+    }
+
+    function addStepLimitCard(data, persist = true) {
+      clearEmpty();
+      removeStreaming();
+      finalizeThinking();
+      const steps = typeof data?.steps === 'number' && data.steps > 0 ? data.steps : null;
+      const text = data?.message || data?.text || 'Đã tạm dừng ở giới hạn bước. Kiểm tra thay đổi rồi bấm Tiếp tục nếu muốn chạy tiếp.';
+      const resolved = Boolean(data?.resolved);
+      const resolvedNote = data?.note || 'Đã tiếp tục.';
+      if (persist) {
+        getSavedMessages().push({ kind: 'step_limit', steps, mode: data?.mode || null, text, resolved, ...(data?.note ? { note: data.note } : {}) });
+        save();
+      }
+      const card = document.createElement('article');
+      card.className = 'step-limit-card' + (resolved ? ' resolved' : '');
+
+      const body = document.createElement('div');
+      body.className = 'step-limit-body';
+      const icon = document.createElement('span');
+      icon.className = 'step-limit-icon';
+      icon.append(makeSvg(14, [
+        { tag: 'circle', cx: 8, cy: 8, r: 6 },
+        { d: 'M6.5 5.5v5M9.5 5.5v5' },
+      ]));
+      const textWrap = document.createElement('div');
+      textWrap.className = 'step-limit-text';
+      const title = document.createElement('div');
+      title.className = 'step-limit-title';
+      title.textContent = steps ? `Tạm dừng sau ${steps} bước` : 'Tạm dừng ở giới hạn bước';
+      const msg = document.createElement('div');
+      msg.className = 'step-limit-msg';
+      msg.textContent = text;
+      textWrap.append(title, msg);
+      body.append(icon, textWrap);
+
+      const actions = document.createElement('div');
+      actions.className = 'step-limit-actions';
+      if (resolved) {
+        const note = document.createElement('span');
+        note.className = 'step-limit-note';
+        note.textContent = resolvedNote;
+        actions.append(note);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-primary continue-step-btn';
+        btn.textContent = 'Tiếp tục';
+        btn.disabled = getBusy();
+        btn.addEventListener('click', () => {
+          if (getBusy()) return;
+          btn.disabled = true;
+          continueFromStepLimit?.();
+        });
+        actions.append(btn);
+      }
+
+      card.append(body, actions);
       $('messages').append(card);
       pruneOldDomTurns();
       if (persist) scrollBottom();
@@ -607,6 +696,8 @@
       addUserMessage,
       addAiMessage,
       addErrorMessage,
+      addStepLimitCard,
+      resolveStepLimitCards,
       addApprovalCard,
       expirePendingApprovals,
       addCheckpointRow,

@@ -70,4 +70,6 @@ export interface WebviewMessage {
   includeSelection?: boolean; includeDiagnostics?: boolean; attachedPaths?: string[];
   approvalId?: string; approved?: boolean; diffId?: string; undoId?: string;
   path?: string; line?: number;
+  isContinue?: boolean;
+  maxSteps?: number;
 }

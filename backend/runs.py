@@ -250,7 +250,21 @@ class RunManager:
                         self.emit(run_id, {'type': 'final', 'message': 'Đã dừng vì bạn từ chối thao tác.'})
                         self.state(run_id, 'completed')
                         return
-            raise ValueError(f'Đã đạt giới hạn {start.max_steps} bước')
+            pause_msg = f'Đã tạm dừng sau {start.max_steps} bước. Kiểm tra thay đổi rồi bấm Tiếp tục nếu muốn chạy tiếp.'
+            self.db.add(session_id, 'system', {
+                'kind': 'step_limit',
+                'steps': start.max_steps,
+                'mode': start.mode,
+                'message': pause_msg,
+            })
+            self.emit(run_id, {
+                'type': 'step_limit',
+                'steps': start.max_steps,
+                'mode': start.mode,
+                'message': pause_msg,
+            })
+            self.state(run_id, 'completed', f'Đã tạm dừng sau {start.max_steps} bước.')
+            return
         except asyncio.CancelledError:
             cancelled = True
             self.db.add(session_id, 'system', {'message': 'Backend dừng khi tác vụ chưa kết thúc; cần kiểm tra kết quả.' if self.closing else 'Bạn đã dừng tác vụ. Kiểm tra kết quả công cụ đang chạy nếu có.'})

@@ -7,6 +7,9 @@ import * as crypto from 'node:crypto';
 import { WorkspaceTools } from './tools';
 import { collectEditorContext, collectWorkspaceFiles, detectEnvironment, readAttachedFiles, readProjectInstructions } from './editor-context';
 import { ApprovalManager } from './approvals';
+import { DEFAULT_MAX_STEPS_BY_MODE, MAX_STEPS_CAP, normalizeMaxStepsSetting, resolveMaxSteps } from './limits';
+
+export { DEFAULT_MAX_STEPS_BY_MODE, MAX_STEPS_CAP, normalizeMaxStepsSetting, resolveMaxSteps };
 
 export interface WebviewHostController {
   readonly context: vscode.ExtensionContext;
@@ -19,6 +22,8 @@ export interface WebviewHostController {
   getProvider(): Provider;
   setProvider(provider: Provider): void;
   getCurrentRunMode(): AgentMode;
+  getMaxSteps?(): number;
+  setMaxSteps?(value: number): Promise<void>;
   setRunAutoApprove(value: boolean): void;
   setStarting?(value: boolean): void;
   isRunning(): boolean;
@@ -60,9 +65,17 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
   const { context, approvals, send } = ctrl;
   let startAborted = false;
 
+  function readMaxSteps(): number {
+    const raw = ctrl.getMaxSteps
+      ? ctrl.getMaxSteps()
+      : vscode.workspace.getConfiguration('museAgent').get<number>('maxSteps', 0);
+    return normalizeMaxStepsSetting(raw);
+  }
+
   async function syncBackendState(): Promise<string> {
     const root = await ctrl.ensureRoot();
     send({ type: 'workspace', path: root });
+    send({ type: 'settings', maxSteps: readMaxSteps() });
     await ctrl.pushContext();
     const status = await ctrl.api<BrowserStatus>('/api/status');
     if (status.protocol_version !== 2) throw new Error('Backend cũ; chạy lại backend mới trước khi dùng extension.');
@@ -134,6 +147,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
 
     async ready(message) {
       if (ctrl.getUpdateState) send({ type: 'update', ...ctrl.getUpdateState() });
+      send({ type: 'settings', maxSteps: readMaxSteps() });
       void ctrl.checkUpdates?.(false).catch(() => {});
       const root = await syncBackendState();
       const sid = ctrl.getSessionId();
@@ -227,7 +241,9 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           readProjectInstructions(root, 4000),
         ]);
         if (startAborted) {
-          if (typeof message.prompt === 'string' && message.prompt) send({ type: 'restore_prompt', prompt: message.prompt });
+          if (!message.isContinue && typeof message.prompt === 'string' && message.prompt) {
+            send({ type: 'restore_prompt', prompt: message.prompt });
+          }
           return;
         }
         const useSelection = message.includeSelection !== false ? editorContext.selection : undefined;
@@ -246,6 +262,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           environment: detectEnvironment(),
           session_id: ctrl.getSessionId(),
           active_file: editorContext.activeFile,
+          max_steps: resolveMaxSteps(requestedMode, readMaxSteps()),
           ...(useSelection ? { selection: useSelection } : {}),
           ...(useDiagnostics.length ? { diagnostics: useDiagnostics } : {}),
           ...(attachedFiles.length ? { attached_files: attachedFiles } : {}),
@@ -271,7 +288,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           throw error;
         }
       } catch (error) {
-        if (typeof message.prompt === 'string' && message.prompt) {
+        if (!message.isContinue && typeof message.prompt === 'string' && message.prompt) {
           send({ type: 'restore_prompt', prompt: message.prompt });
         }
         throw error;
@@ -307,10 +324,33 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     },
 
     async saveConfig(message) {
-      await ctrl.api('/api/browser/config', 'PUT', message.config);
-      const status = await ctrl.api<BrowserStatus>('/api/status');
-      send({ type: 'backend', ...status });
-      send({ type: 'status', message: 'Đã lưu cấu hình Muse. Mở trình duyệt và đăng nhập rồi gửi yêu cầu.' });
+      let savedMaxSteps: number | undefined;
+      if (message.maxSteps !== undefined) {
+        const nextMaxSteps = normalizeMaxStepsSetting(message.maxSteps);
+        if (ctrl.setMaxSteps) await ctrl.setMaxSteps(nextMaxSteps);
+        else {
+          const cfg = vscode.workspace.getConfiguration('museAgent');
+          const target = cfg.inspect<number>('maxSteps')?.workspaceValue !== undefined
+            ? vscode.ConfigurationTarget.Workspace
+            : vscode.ConfigurationTarget.Global;
+          await cfg.update('maxSteps', nextMaxSteps, target);
+        }
+        savedMaxSteps = nextMaxSteps;
+        send({ type: 'settings', maxSteps: nextMaxSteps });
+      }
+      try {
+        await ctrl.api('/api/browser/config', 'PUT', message.config);
+        const status = await ctrl.api<BrowserStatus>('/api/status');
+        send({ type: 'backend', ...status });
+        send({ type: 'status', message: 'Đã lưu cấu hình Muse. Mở trình duyệt và đăng nhập rồi gửi yêu cầu.' });
+      } catch (err) {
+        if (savedMaxSteps !== undefined) {
+          const label = savedMaxSteps === 0 ? 'tự động' : String(savedMaxSteps);
+          send({ type: 'status', message: `Đã lưu Số bước tối đa (${label}), nhưng chưa lưu được cấu hình trình duyệt.` });
+          throw new Error(`Đã lưu Số bước tối đa, nhưng lỗi lưu cấu hình trình duyệt: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        throw err;
+      }
     },
 
     async openBrowser() {
@@ -355,7 +395,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     const fn = handlers[message.type];
     if (busyBlocked.has(message.type) && ctrl.isRunning()) {
       if (message.type === 'undo') send({ type: 'undo_failed', id: message.undoId });
-      if (message.type === 'start' && typeof message.prompt === 'string' && message.prompt) {
+      if (message.type === 'start' && !message.isContinue && typeof message.prompt === 'string' && message.prompt) {
         send({ type: 'restore_prompt', prompt: message.prompt });
       }
       throw new Error('Tác vụ đang chạy; bấm Dừng trước khi hoàn tác, đổi chat hoặc cấu hình.');

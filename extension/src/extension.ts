@@ -9,6 +9,7 @@ import { ensureBackend, readToken } from './backend-launcher';
 import { collectEditorContext } from './editor-context';
 import { isDangerousCommand } from './safety';
 import { ApprovalManager } from './approvals';
+import { normalizeMaxStepsSetting } from './limits';
 import { createMessageHandler, renderWebviewHtml } from './webview-host';
 import { UpdateManager, DEFAULT_POLL_INTERVAL_MS, type UpdateCache } from './updater';
 
@@ -196,6 +197,14 @@ async function initializeView(webviewView: vscode.WebviewView) {
     getProvider: () => provider,
     setProvider: next => { provider = next; },
     getCurrentRunMode: () => currentRunMode,
+    getMaxSteps: () => config().get<number>('maxSteps', 0),
+    setMaxSteps: async value => {
+      const cfg = config();
+      const target = cfg.inspect<number>('maxSteps')?.workspaceValue !== undefined
+        ? vscode.ConfigurationTarget.Workspace
+        : vscode.ConfigurationTarget.Global;
+      await cfg.update('maxSteps', value, target);
+    },
     setRunAutoApprove: value => { runAutoApprove = value; },
     setStarting: value => { starting = value; },
     isRunning: () => Boolean(running || starting),
@@ -270,6 +279,11 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => scheduleContextPush()));
   context.subscriptions.push(vscode.window.onDidChangeTextEditorSelection(() => scheduleContextPush()));
   context.subscriptions.push(vscode.languages.onDidChangeDiagnostics(() => scheduleContextPush()));
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+    if (event.affectsConfiguration('museAgent.maxSteps')) {
+      send({ type: 'settings', maxSteps: normalizeMaxStepsSetting(config().get<number>('maxSteps', 0)) });
+    }
+  }));
   context.subscriptions.push(approvals.registerPreviewProvider());
   context.subscriptions.push(vscode.commands.registerCommand('museAgent.open', () => vscode.commands.executeCommand('museAgent.chatView.focus').then(undefined, error => vscode.window.showErrorMessage(error.message))));
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('museAgent.chatView', {

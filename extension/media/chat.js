@@ -13,6 +13,7 @@ let attachedPaths = [];
 let emptyTemplate = null;
 let connectionState = { online: false, text: 'Đang kiểm tra kết nối Muse Browser…' };
 let updateState = { status: 'idle' };
+let pendingStepContinue = false;
 
 const saved = vscode.getState?.();
 let saveTimer;
@@ -80,12 +81,29 @@ const renderer = createRenderer({
     });
     setBusy(true);
   },
+  continueFromStepLimit: () => {
+    if (busy) return;
+    const currentMode = mode;
+    pendingStepContinue = true;
+    post('start', {
+      prompt: 'Tiếp tục hoàn thành yêu cầu trên từ bước vừa tạm dừng.',
+      provider: 'browser',
+      mode: currentMode === 'turbo' ? 'agent' : currentMode,
+      autoApprove: currentMode === 'turbo',
+      includeSelection: false,
+      includeDiagnostics: true,
+      attachedPaths: [],
+      isContinue: true,
+    });
+    setBusy(true);
+  },
 });
 
 function setBusy(value) {
   busy = Boolean(value);
   for (const id of ['new', 'history', 'saveConfig', 'probe', 'attach', 'modeTrigger', 'resume']) $(id).disabled = busy;
   for (const btn of document.querySelectorAll('.retry-btn')) btn.disabled = busy;
+  for (const btn of document.querySelectorAll('.step-limit-card:not(.resolved) .continue-step-btn')) btn.disabled = busy;
   for (const btn of ($('updateBanner')?.querySelectorAll('.update-install-btn') || [])) btn.disabled = busy;
   if (busy) composer.closeModeMenu();
   $('openBrowser').disabled = busy || openingBrowser;
@@ -269,7 +287,14 @@ $('closeConfig').addEventListener('click', () => {
 $('saveConfig').addEventListener('click', () => {
   const config = { ...browserConfig };
   for (const name of ['url', 'input_selector', 'send_selector', 'response_selector', 'stop_selector']) config[name] = $(name).value.trim();
-  post('saveConfig', { config });
+  const maxStepsInput = $('max_steps');
+  let maxSteps = 0;
+  if (maxStepsInput) {
+    const parsed = Number.parseInt(String(maxStepsInput.value || '').trim(), 10);
+    maxSteps = Number.isFinite(parsed) && parsed > 0 ? Math.min(50, parsed) : 0;
+    maxStepsInput.value = String(maxSteps);
+  }
+  post('saveConfig', { config, maxSteps });
 });
 
 function recordCompletedStep(tool, ok, result, callId = null) {
@@ -389,9 +414,12 @@ window.addEventListener('message', event => {
       syncEmptyConn();
       renderer.setStatus(data.browser_open ? 'Chromium đã mở · Sẵn sàng chat.' : 'Backend sẵn sàng · Bấm Mở trình duyệt Muse để đăng nhập.');
       break;
-    case 'user':
-      renderer.addUserMessage(data.message);
+    case 'user': {
+      const stepNote = pendingStepContinue ? 'Đã tiếp tục.' : 'Đã bỏ qua.';
+      pendingStepContinue = false;
+      renderer.addUserMessage(data.message, true, stepNote);
       break;
+    }
     case 'status':
       renderer.setStatus(data.message);
       break;
@@ -448,7 +476,17 @@ window.addEventListener('message', event => {
       renderer.addAiMessage(data.message);
       renderer.setStatus('Hoàn tất.');
       break;
+    case 'step_limit':
+      renderer.addStepLimitCard(data);
+      renderer.setStatus(data.steps ? `Đã tạm dừng sau ${data.steps} bước.` : 'Đã tạm dừng ở giới hạn bước.');
+      break;
+    case 'settings':
+      if (typeof data.maxSteps === 'number' && $('max_steps')) {
+        $('max_steps').value = String(data.maxSteps);
+      }
+      break;
     case 'error':
+      pendingStepContinue = false;
       openingBrowser = false;
       $('openBrowser').disabled = busy;
       renderer.addErrorMessage(data.message, data.detail);
@@ -458,12 +496,14 @@ window.addEventListener('message', event => {
       setBusy(data.value);
       break;
     case 'done':
+      pendingStepContinue = false;
       renderer.expirePendingApprovals();
       recoveryAvailable = false;
       $('resume').hidden = true;
       setBusy(false);
       break;
     case 'clear':
+      pendingStepContinue = false;
       renderer.expirePendingApprovals();
       recoveryAvailable = false;
       $('resume').hidden = true;
@@ -488,7 +528,9 @@ window.addEventListener('message', event => {
       renderer.resetThinking();
       renderer.removeStreaming();
       $('messages').replaceChildren();
-      for (const entry of data.events || []) {
+      const historyEvents = data.events || [];
+      for (let i = 0; i < historyEvents.length; i++) {
+        const entry = historyEvents[i];
         if (entry.role === 'user') {
           savedMessages.push({ kind: 'user', text: entry.data.prompt });
           renderer.addUserMessage(entry.data.prompt, false);
@@ -509,6 +551,11 @@ window.addEventListener('message', event => {
           const ok = Boolean(entry.data.ok);
           recordCompletedStep(entry.data.tool, ok, entry.data);
           renderer.completeRunningStep(entry.data.tool, ok, entry.data, { scroll: false });
+        } else if (entry.role === 'system' && entry.data?.kind === 'step_limit') {
+          const isLatest = i === historyEvents.length - 1;
+          const cardData = { steps: entry.data.steps, mode: entry.data.mode, message: entry.data.message, resolved: !isLatest };
+          savedMessages.push({ kind: 'step_limit', steps: cardData.steps, mode: cardData.mode, text: cardData.message, resolved: cardData.resolved });
+          renderer.addStepLimitCard(cardData, false);
         }
       }
       renderer.finalizeThinking();
@@ -531,6 +578,7 @@ if (saved) {
     else if (item.kind === 'ai') renderer.addAiMessage(item.text, false);
     else if (item.kind === 'step') renderer.addStep(item.text, item.status === 'running' ? '' : (item.status || ''), item.detail, { tool: item.tool, callId: item.callId || null, errorMsg: item.errorMsg, thought: item.thought, scroll: false });
     else if (item.kind === 'error') renderer.addErrorMessage(item.text, item.detail, false, item.prompt || null);
+    else if (item.kind === 'step_limit') renderer.addStepLimitCard({ steps: item.steps, mode: item.mode, message: item.text, resolved: item.resolved, note: item.note }, false);
   }
   renderer.finalizeThinking();
   if (savedMessages.length) renderer.scrollBottom(true);

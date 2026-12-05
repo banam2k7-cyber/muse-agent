@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from backend.app import create_app
+from backend.app import MAX_STEPS_CAP, StartMessage, create_app
 from backend.config import Settings
 from backend.protocol import (
     Action,
@@ -272,7 +272,7 @@ def test_websocket_start_accepts_large_attached_files(client):
 
 
 def test_batch_readonly_tools_validation_and_execution(tmp_path):
-    from backend.app import create_app
+    from backend.app import MAX_STEPS_CAP, StartMessage, create_app
     from backend.config import Settings
     from backend.protocol import Action
     from fastapi.testclient import TestClient
@@ -458,7 +458,7 @@ def test_prompt_v2_mode_layers_upgrade_and_project_instructions(client):
 
 
 def test_ephemeral_progress_skips_db_and_live_runtime_cleaned_up(tmp_path):
-    from backend.app import create_app
+    from backend.app import MAX_STEPS_CAP, StartMessage, create_app
     from backend.config import Settings
     from backend.protocol import Action
 
@@ -535,3 +535,51 @@ def test_backend_regression_guards(client, tmp_path):
     with pytest.raises(ValueError, match='kết thúc'):
         app.state.manager.accept(rid, 'owner-1', {'type': 'tool_phase', 'id': cid, 'fingerprint': 'fp', 'phase': 'executing_tool'})
     assert app.state.db.run(rid)['status'] == 'cancelled'
+
+
+def test_max_steps_mode_defaults_and_step_limit_checkpoint(tmp_path):
+    from pydantic import ValidationError
+
+    base = {
+        'type': 'start',
+        'prompt': 'Kiểm tra',
+        'workspace': str(tmp_path),
+        'client_id': 'c' * 20,
+        'submission_id': 's' * 20,
+        'protocol_version': 2,
+    }
+    assert StartMessage.model_validate({**base, 'mode': 'chat'}).max_steps == 10
+    assert StartMessage.model_validate({**base, 'mode': 'edit'}).max_steps == 20
+    assert StartMessage.model_validate({**base, 'mode': 'agent'}).max_steps == 30
+    assert StartMessage.model_validate({**base, 'mode': 'agent', 'max_steps': MAX_STEPS_CAP}).max_steps == 50
+
+    with pytest.raises(ValidationError):
+        StartMessage.model_validate({**base, 'max_steps': 0})
+    with pytest.raises(ValidationError):
+        StartMessage.model_validate({**base, 'max_steps': MAX_STEPS_CAP + 1})
+
+    class LoopProvider:
+        async def generate(self, history, step):
+            return Action(type='tool', tool='list_files', args={'path': '.'}, message='Liệt kê file')
+
+    settings = Settings(tmp_path / 'data')
+    with TestClient(create_app(settings, provider_override=LoopProvider())) as http:
+        http.headers['Authorization'] = 'Bearer ' + settings.token
+        events = []
+        with http.websocket_connect('/ws/agent', headers={'Authorization': 'Bearer ' + settings.token}) as ws:
+            ws.send_json({**base, 'mode': 'agent', 'max_steps': 1})
+            while True:
+                ev = ws.receive_json()
+                events.append(ev)
+                if ev['type'] == 'tool_call':
+                    ws.send_json({'type': 'tool_started', 'id': ev['id'], 'fingerprint': ev['fingerprint']})
+                    ws.send_json({'type': 'tool_result', 'id': ev['id'], 'fingerprint': ev['fingerprint'], 'result': {'ok': True, 'files': []}})
+                if ev['type'] == 'done':
+                    break
+        assert any(ev['type'] == 'step_limit' and ev['steps'] == 1 for ev in events)
+        assert not any(ev['type'] == 'error' for ev in events)
+        done = next(ev for ev in events if ev['type'] == 'done')
+        assert done['state'] == 'completed'
+        sid = next(ev['session_id'] for ev in events if ev['type'] == 'session')
+        hist = http.get(f'/api/sessions/{sid}', params={'workspace': str(tmp_path)}).json()['events']
+        assert any(item['role'] == 'system' and item['data'].get('kind') == 'step_limit' for item in hist)
