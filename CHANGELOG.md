@@ -2,6 +2,16 @@
 
 Mọi thay đổi đáng chú ý của **Muse Agent** được ghi lại tại đây.
 
+## [0.4.3] - 2026-12-05
+
+### Mới & Cải tiến
+- **Giới hạn bước linh hoạt theo chế độ & cấu hình trực tiếp:**
+  - Nâng mặc định số bước theo từng chế độ làm việc: **Chat = 10**, **Edit = 20**, **Agent/Turbo = 30** (trần tối đa **50 bước** ở cả Node backend và Python backend).
+  - Thêm cấu hình **`museAgent.maxSteps`** (`0..50`, mặc định `0` = tự động theo chế độ) và ô chỉnh **Số bước tối đa mỗi lượt** trực tiếp ngay trong bảng ⚙️ **Cấu hình Muse** trên sidebar, đồng bộ 2 chiều với VS Code Settings (tôn trọng scope Workspace nếu workspace có cấu hình riêng).
+- **Checkpoint tạm dừng & nút "Tiếp tục" khi chạm giới hạn bước:**
+  - Thay lỗi đỏ cứng khi hết bước bằng sự kiện `step_limit` kết thúc sạch ở trạng thái `completed`, hiển thị thẻ checkpoint trung tính kèm nút **Tiếp tục** ngay trong khung chat để chạy tiếp trên cùng session chỉ với 1 click.
+  - Ghi nhận và khôi phục chính xác trạng thái `Đã tiếp tục.` / `Đã bỏ qua.` sau khi tải lại webview hoặc mở lại từ lịch sử hội thoại.
+
 ## [0.4.2] - 2026-12-04
 
 ### Mới

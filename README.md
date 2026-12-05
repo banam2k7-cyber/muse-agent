@@ -2,7 +2,7 @@
 
 Extension VS Code giúp bạn chat, đọc/tìm/sửa file và chạy lệnh terminal ngay trên máy local thông qua **Muse Browser** (Playwright) — **cài 1 file `.vsix` dùng ngay**, kèm lịch sử SQLite, journal chống chạy lặp và cơ chế duyệt thay đổi an toàn.
 
-- **Phiên bản hiện tại:** `0.4.2`
+- **Phiên bản hiện tại:** `0.4.3`
 - **Giấy phép:** [MIT](./LICENSE)
 - **Trang tải các phiên bản (Releases):** [https://github.com/banam2k7-cyber/muse-agent/releases](https://github.com/banam2k7-cyber/muse-agent/releases)
 - **Bản mới nhất:** [https://github.com/banam2k7-cyber/muse-agent/releases/latest](https://github.com/banam2k7-cyber/muse-agent/releases/latest)
@@ -13,7 +13,8 @@ Extension VS Code giúp bạn chat, đọc/tìm/sửa file và chạy lệnh ter
 
 | Phiên bản | Ngày | Tải trực tiếp | Kiểm tra toàn vẹn | Ghi chú ngắn |
 |---|---|---|---|---|
-| **v0.4.2** *(Mới nhất)* | 2026-12-04 | [muse-agent-trial-0.4.2.vsix](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.2/muse-agent-trial-0.4.2.vsix) | [SHA256SUMS.txt](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.2/SHA256SUMS.txt) | Thêm banner thông báo bản mới & tự cập nhật 1-click trong panel chat (kiểm tra SHA-256, nút Tải lại ngay / Để sau, fallback GitHub Releases khi lỗi) |
+| **v0.4.3** *(Mới nhất)* | 2026-12-05 | [muse-agent-trial-0.4.3.vsix](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.3/muse-agent-trial-0.4.3.vsix) | [SHA256SUMS.txt](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.3/SHA256SUMS.txt) | Giới hạn bước mặc định theo chế độ (Chat 10 · Edit 20 · Agent 30, trần 50), setting `museAgent.maxSteps` chỉnh được ngay trong bảng ⚙️ Cấu hình Muse và thẻ checkpoint kèm nút **Tiếp tục** khi chạm giới hạn bước |
+| **v0.4.2** | 2026-12-04 | [muse-agent-trial-0.4.2.vsix](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.2/muse-agent-trial-0.4.2.vsix) | [SHA256SUMS.txt](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.2/SHA256SUMS.txt) | Thêm banner thông báo bản mới & tự cập nhật 1-click trong panel chat (kiểm tra SHA-256, nút Tải lại ngay / Để sau, fallback GitHub Releases khi lỗi) |
 | **v0.4.1** | 2026-11-29 | [muse-agent-trial-0.4.1.vsix](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.1/muse-agent-trial-0.4.1.vsix) | [SHA256SUMS.txt](https://github.com/banam2k7-cyber/muse-agent/releases/download/v0.4.1/SHA256SUMS.txt) | Sửa lỗi gộp `run_command` vào `"type":"tools"`, cải thiện `format-repair`, tự restart backend cũ khi nâng cấp từ `0.4.0` |
 
 Xem lịch sử chi tiết tại [CHANGELOG.md](./CHANGELOG.md).
@@ -22,23 +23,23 @@ Xem lịch sử chi tiết tại [CHANGELOG.md](./CHANGELOG.md).
 
 **Yêu cầu:** VS Code Desktop `>= 1.95.0` (hoặc IDE dựa trên VS Code) và có sẵn **Google Chrome** hoặc **Microsoft Edge**. Không cần cài Python hay clone mã nguồn.
 
-1. Tải file `muse-agent-trial-0.4.2.vsix` ở bảng trên.
+1. Tải file `muse-agent-trial-0.4.3.vsix` ở bảng trên.
    *(Tuỳ chọn kiểm tra SHA256 trên Windows PowerShell)*:
    ```powershell
-   Get-FileHash ".\muse-agent-trial-0.4.2.vsix"
+   Get-FileHash ".\muse-agent-trial-0.4.3.vsix"
    ```
 2. Cài extension vào VS Code (chọn 1 trong 2 cách):
    - **Qua giao diện:** Mở tab **Extensions** (`Ctrl + Shift + X`) → bấm **`...`** ở góc trên bên phải → **`Install from VSIX...`** → chọn file `.vsix` vừa tải.
    - **Qua dòng lệnh:**
      ```powershell
-     code --install-extension ".\muse-agent-trial-0.4.2.vsix" --force
+     code --install-extension ".\muse-agent-trial-0.4.3.vsix" --force
      ```
 3. Nhấn `Ctrl + Shift + P` → chạy **`Developer: Reload Window`**.
 4. Mở một **thư mục dự án local** bất kỳ (**File → Open Folder...**), xác nhận *Trust Workspace*, sau đó mở **Muse Agent** từ thanh bên trái (hoặc `Ctrl + Shift + P` → **`Muse Agent: Mở chat`**):
    - Chọn **Browser** → bấm **Mở Muse** → đăng nhập tài khoản Muse thủ công 1 lần trong cửa sổ trình duyệt riêng.
    - Hoặc chọn **Demo** để thử nhanh kịch bản tạo file + xem diff + duyệt lệnh (không cần đăng nhập).
 
-> **Lưu ý khi nâng cấp từ bản cũ lên `0.4.2`:** Extension tự phát hiện lệch phiên bản backend và tự động khởi động lại backend mới khi bạn mở chat. Từ `0.4.1` trở đi, bạn có thể bấm nút **Cập nhật ngay** ngay trên banner trong panel chat.
+> **Lưu ý khi nâng cấp từ bản cũ lên `0.4.3`:** Extension tự phát hiện lệch phiên bản backend và tự động khởi động lại backend mới khi bạn mở chat. Từ `0.4.1` trở đi, bạn có thể bấm nút **Cập nhật ngay** ngay trên banner trong panel chat.
 
 ---
 

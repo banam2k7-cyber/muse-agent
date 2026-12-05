@@ -2,6 +2,12 @@
 
 Chat trong VS Code, điều phối backend local (Node tích hợp sẵn hoặc FastAPI), điều khiển Muse qua Playwright và lưu lịch sử SQLite — cài 1 file `.vsix` dùng ngay.
 
+## Mới ở 0.4.3
+
+- Giới hạn bước mặc định theo chế độ: **Chat = 10**, **Edit = 20**, **Agent/Turbo = 30** (tối đa **50 bước**).
+- Thêm cấu hình **`museAgent.maxSteps`** và ô chỉnh **Số bước tối đa mỗi lượt** ngay trong bảng ⚙️ **Cấu hình Muse** trên sidebar (đồng bộ 2 chiều với VS Code Settings).
+- Khi chạm giới hạn bước, hiển thị thẻ checkpoint trung tính kèm nút **Tiếp tục** ngay trong khung chat thay vì báo lỗi đỏ.
+
 ## Mới ở 0.4.2
 
 - Thêm banner thông báo bản mới và nút **Cập nhật ngay** ngay trong panel chat (kiểm tra từ GitHub Releases kèm xác thực `SHA256SUMS.txt`).
