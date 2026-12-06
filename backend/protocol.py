@@ -3,7 +3,7 @@ import json
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, StrictInt, model_validator
 
 PROTOCOL_VERSION = 2
 READ_ONLY_TOOLS = frozenset({'list_files', 'read_file', 'search'})
@@ -15,6 +15,17 @@ class Arguments(BaseModel):
 
 class PathArgs(Arguments):
     path: str = Field(min_length=1, max_length=2000)
+
+
+class ReadFileArgs(PathArgs):
+    start_line: StrictInt | None = Field(default=None, ge=1, le=1000000)
+    end_line: StrictInt | None = Field(default=None, ge=1, le=1000000)
+
+    @model_validator(mode='after')
+    def _check_range(self) -> 'ReadFileArgs':
+        if self.start_line is not None and self.end_line is not None and self.end_line < self.start_line:
+            raise ValueError('end_line phải lớn hơn hoặc bằng start_line')
+        return self
 
 
 class SearchArgs(PathArgs):
@@ -41,7 +52,7 @@ class CommandArgs(Arguments):
 
 ARGUMENT_MODELS = {
     'list_files': PathArgs,
-    'read_file': PathArgs,
+    'read_file': ReadFileArgs,
     'search': SearchArgs,
     'write_file': WriteArgs,
     'edit_file': EditArgs,
@@ -51,6 +62,8 @@ ARGUMENT_MODELS = {
 
 def _validate_tool_args(tool: str, args: dict) -> dict:
     validated = ARGUMENT_MODELS[tool].model_validate(args).model_dump()
+    if tool == 'read_file':
+        validated = {k: v for k, v in validated.items() if v is not None}
     for name in ('path', 'cwd'):
         value = validated.get(name)
         if value and (value.startswith(('/', '\\')) or ':' in value or '..' in value.replace('\\', '/').split('/')):
@@ -183,7 +196,7 @@ def _parse_muse_action_body(body: str) -> dict:
                 args[key] = False
             else:
                 raise ValueError("replace_all phải là true hoặc false")
-        elif key == "timeout_seconds":
+        elif key in ("timeout_seconds", "start_line", "end_line"):
             args[key] = int(val)
         else:
             args[key] = val
@@ -338,7 +351,7 @@ END_ARG
 ````"""
 
 _TOOLS_READ = """- list_files: {"path":"."}
-- read_file: {"path":"relative/path"} -> returns content + sha256 (max 200KB)
+- read_file: {"path":"relative/path", "start_line":1, "end_line":200} -> returns content + sha256 + total_lines (start_line/end_line optional, 1-based inclusive; max 200KB)
 - search: {"query":"literal text", "path":"."}"""
 
 _TOOLS_WRITE = """- edit_file: {"path":"relative/path", "old_text":"exact unique snippet", "new_text":"replacement", "expected_sha256":"latest sha256", "replace_all":false} (prefer over write_file for existing files)
@@ -398,7 +411,7 @@ Examples:
 - Read before edit: never guess file content — locate with search and read with read_file before calling edit_file/write_file.
 - Scope discipline: change only what the request requires; never refactor unrelated files.
 - Ambiguity: only ask 1 short clarifying question (with a recommended default) via final if >=2 conflicting major interpretations cannot be deduced from the codebase; otherwise inspect and execute directly.
-- Error recovery: on sha256 mismatch or old_text not found, call read_file to refresh before retrying; never repeat the same failing tool call more than 2 times — switch approach or report clearly.
+- Error recovery: on sha256 mismatch or old_text not found, use the returned nearby context or call read_file (optionally with start_line/end_line) to refresh before retrying; never repeat the same failing tool call more than 2 times — switch approach or report clearly.
 {verify_rule}
 </workflow>"""
 
@@ -422,6 +435,13 @@ def build_mode_upgrade_prompt(prev_mode: str, next_mode: str) -> str:
     if prev_rank < MODE_RANK["edit"]:
         parts.append("New tools unlocked (ALWAYS call edit_file/write_file individually via \"type\":\"tool\"; \"type\":\"tools\" only accepts list_files/read_file/search):\n" + _TOOLS_WRITE)
         parts.append("Protocol reminder: end every turn with ONE fenced ```json block (or ````muse_action for large edits) containing protocol_version:2 and the current request_id:\n" + _MUSE_ACTION_SPEC)
+        parts.append(
+            'When the task is complete (or no more tools are needed), finish IMMEDIATELY by returning ONE fenced ```json block with "type":"final":\n'
+            '```json\n'
+            '{"protocol_version":2,"request_id":"<id>","type":"final","message":"Tóm tắt kết quả bằng tiếng Việt"}\n'
+            '```\n'
+            'Do NOT repeat redundant read_file/search/list_files calls once the edit is verified.'
+        )
     if next_rank >= MODE_RANK["agent"] and prev_rank < MODE_RANK["agent"]:
         parts.append("Terminal tool unlocked (ALWAYS call run_command individually via \"type\":\"tool\", NEVER inside \"type\":\"tools\"):\n" + _TOOLS_EXEC)
         parts.append("Verification: after editing code, run the project's existing test/typecheck command if available; otherwise state clearly in final.")

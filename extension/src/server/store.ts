@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as fsSync from 'node:fs';
 import * as path from 'node:path';
+import type { WorkflowState } from './workflow';
 
 export const TERMINAL_STATES = new Set(['completed', 'cancelled', 'failed', 'needs_reconciliation']);
 
@@ -14,6 +15,7 @@ export interface SessionRecord {
   browser_url: string | null;
   context_cursor: number;
   prompt_mode?: string | null;
+  workflow_state?: WorkflowState | null;
 }
 
 export interface SessionEvent {
@@ -242,6 +244,7 @@ export class Store {
       browser_url: null,
       context_cursor: 0,
       prompt_mode: null,
+      workflow_state: null,
     });
     this.saveSessions();
     return id;
@@ -281,6 +284,15 @@ export class Store {
   getSession(sessionId: string): SessionRecord | null {
     const row = this.sessionsMap.get(sessionId);
     return row ? { ...row } : null;
+  }
+
+  setWorkflowState(sessionId: string, state: WorkflowState | null): void {
+    const row = this.sessionsMap.get(sessionId);
+    if (row) {
+      row.workflow_state = state;
+      row.updated_at = new Date().toISOString();
+      this.saveSessions();
+    }
   }
 
   thread(sessionId: string, url: string, cursor: number, promptMode?: string | null): void {

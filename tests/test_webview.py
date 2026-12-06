@@ -80,6 +80,12 @@ def test_shipped_chat_ui(tmp_path):
             assert last_sent["mode"] == "chat"
             assert last_sent["prompt"] == "Dòng 1\nDòng 2"
             assert page.locator("#stop").is_visible()
+            # Open Browser button stays enabled while busy so user can bring up Muse window mid-run
+            assert page.locator("#openBrowser").is_enabled()
+            page.locator("#openBrowser").click()
+            assert page.evaluate("window.sent.at(-1).type") == "openBrowser"
+            page.evaluate("window.emit({type:'backend',browser:{url:'https://muse.ai/',input_selector:'textarea',send_selector:'',response_selector:'',stop_selector:'',timeout_seconds:180,stable_seconds:4},browser_open:true})")
+            assert page.locator("#openBrowser").is_enabled()
 
             # Esc stops while busy — must emit exactly one stop event (no duplicate from document listener)
             stop_before = page.evaluate("window.sent.filter(m => m.type === 'stop').length")
@@ -206,10 +212,101 @@ def test_shipped_chat_ui(tmp_path):
             page.get_by_role("button", name="Cấu hình").click()
             page.locator("#response_selector").fill(".assistant-message")
             page.locator("#max_steps").fill("40")
+            page.locator("#headless").check()
             page.get_by_role("button", name="Lưu cấu hình").click()
             assert page.evaluate("window.sent.at(-1).config.response_selector") == ".assistant-message"
+            assert page.evaluate("window.sent.at(-1).config.headless") is True
             assert page.evaluate("window.sent.at(-1).maxSteps") == 40
+            page.get_by_role("button", name="Xem hạn mức").click()
+            assert page.evaluate("window.sent.at(-1).type") == "quota"
+            assert page.locator("#checkQuota").is_disabled()
+            page.evaluate("window.emit({type:'quota',found:true,plan:'Pro plan',weekly_used_pct:42,weekly_reset:'Oct 1'})")
+            assert page.locator("#checkQuota").is_enabled()
+            assert "Pro plan" in (page.locator("#probeResult").text_content() or "")
+
+            page.get_by_role("button", name="Kiểm tra phiên").click()
+            assert page.evaluate("window.sent.at(-1).type") == "wake"
+            assert page.locator("#wakeVm").is_disabled()
+            page.evaluate("window.emit({type:'session_check',supported:true,ok:false,status:'unassigned'})")
+            assert page.locator("#wakeVm").is_enabled()
+            assert "chưa sẵn sàng" in (page.locator("#statusLine").text_content() or "")
             page.get_by_role("button", name="Đóng cấu hình").click()
+
+            # Telemetry token badge & Quota badge render and reset on clear
+            page.evaluate("window.emit({type:'telemetry',est_prompt_tokens:300,est_completion_tokens:150,est_total_tokens:450,total_ms:1200})")
+            assert page.locator("#usageBadge").is_visible()
+            assert "~450 tok" in (page.locator("#usageBadge").text_content() or "")
+            assert page.locator("#quotaBadge").is_visible()
+            assert "Quota 42%" in (page.locator("#quotaBadge").text_content() or "")
+            page.evaluate("window.emit({type:'clear'})")
+            assert page.locator("#usageBadge").is_hidden()
+
+            # Image attachment button, chip rendering, and submit without text
+            page.locator("#attachImage").click()
+            assert page.evaluate("window.sent.at(-1).type") == "pickImages"
+            page.evaluate("window.emit({type:'attached_images',images:[{name:'demo.png',mime:'image/png',size:2048,data_b64:'iVBORw0KGgo='}]})")
+            assert page.locator(".chip.img").count() == 1
+            assert "demo.png (2 KB)" in (page.locator(".chip.img").text_content() or "")
+            assert page.locator("#messages img").count() == 0
+            assert page.locator("#send").is_enabled()
+            page.locator("#send").click()
+            last_start = page.evaluate("window.sent.at(-1)")
+            assert last_start["type"] == "start"
+            assert len(last_start["attachedImages"]) == 1
+            assert last_start["attachedImages"][0]["name"] == "demo.png"
+            assert page.locator(".chip.img").count() == 0
+            page.evaluate("window.emit({type:'done',state:'completed'})")
+            page.evaluate("window.emit({type:'restore_prompt',prompt:'restored',attachedImages:[{name:'demo.png',mime:'image/png',size:2048,data_b64:'iVBORw0KGgo='}]})")
+            assert page.locator("#prompt").input_value() == "restored"
+            assert page.locator(".chip.img").count() == 1
+            page.locator(".chip.img .chip-x").click()
+            page.locator("#prompt").fill("")
+            page.evaluate("window.emit({type:'clear'})")
+
+            # Workflow mode: Plan submission -> Plan Card + workflowBar -> Approve & Execute
+            page.locator("#modeTrigger").click()
+            page.locator('.mode-option[data-mode="workflow"]').click()
+            page.locator("#prompt").fill("Xây dựng workflow")
+            page.locator("#send").click()
+            wf_start = page.evaluate("window.sent.at(-1)")
+            assert wf_start["type"] == "start"
+            assert wf_start["workflow"] == "plan"
+            page.evaluate("""window.emit({
+              type: 'workflow_plan',
+              workflow: {
+                id: 'wf1',
+                goal: 'Xây dựng workflow',
+                phase: 'awaiting_approval',
+                plan: {
+                  summary: 'Tóm tắt kế hoạch',
+                  steps: [{ id: 's1', title: 'Sửa file', status: 'pending' }],
+                  files: ['a.py'],
+                  verify_hint: 'pytest',
+                  raw_markdown: '### Mục tiêu\\nTóm tắt kế hoạch'
+                }
+              }
+            })""")
+            assert page.locator("#workflowBar").is_visible()
+            assert page.locator(".workflow-plan-card").count() == 1
+            assert page.locator("#messages img").count() == 0
+            page.evaluate("window.emit({type:'done',state:'completed'})")
+            page.locator(".workflow-approve-btn").click()
+            exec_start = page.evaluate("window.sent.at(-1)")
+            assert exec_start["type"] == "start"
+            assert exec_start["workflow"] == "execute"
+            assert page.locator(".workflow-plan-card.resolved").count() == 1
+            page.evaluate("window.emit({type:'done',state:'completed'})")
+            page.evaluate("window.emit({type:'error',message:'Lỗi thử',prompt:'/workflow Test retry'})")
+            page.locator(".retry-btn").last.click()
+            retry_start = page.evaluate("window.sent.at(-1)")
+            assert retry_start["type"] == "start"
+            assert retry_start["mode"] == "agent"
+            assert retry_start["workflow"] == "plan"
+            page.evaluate("window.emit({type:'done',state:'completed'})")
+            page.evaluate("window.emit({type:'clear'})")
+            assert page.locator("#workflowBar").is_hidden()
+            page.locator("#modeTrigger").click()
+            page.locator('.mode-option[data-mode="agent"]').click()
 
             # Diff highlighting only applies to explicit diff/patch fences, not YAML lists
             page.evaluate("window.emit({type:'final',message:'```yaml\\n- item1\\n- item2\\n```'})")

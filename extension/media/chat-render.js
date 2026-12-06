@@ -127,7 +127,7 @@
   }
 
   function createRenderer(ctx) {
-    const { $, getBusy, getSavedMessages, getLastPrompt, setLastPrompt, save, post, renderMarkdown, buildCodeCard, retryWithPrompt, continueFromStepLimit } = ctx;
+    const { $, getBusy, getSavedMessages, getLastPrompt, setLastPrompt, save, post, renderMarkdown, buildCodeCard, retryWithPrompt, continueFromStepLimit, approveWorkflowPlan, reviseWorkflowPlan } = ctx;
     let activeThinking = null;
     let streamingEl = null;
     let lastStreamPreview = '';
@@ -454,11 +454,120 @@
       if (changed) save();
     }
 
+    function resolveWorkflowPlanCards(noteText = 'Đã duyệt.') {
+      let changed = false;
+      for (const card of $('messages').querySelectorAll('.workflow-plan-card:not(.resolved)')) {
+        card.classList.add('resolved');
+        const actions = card.querySelector('.workflow-plan-actions');
+        if (actions) {
+          actions.replaceChildren();
+          if (noteText) {
+            const note = document.createElement('span');
+            note.className = 'workflow-plan-note';
+            note.textContent = noteText;
+            actions.append(note);
+          }
+        }
+        changed = true;
+      }
+      const savedMessages = getSavedMessages();
+      for (const item of savedMessages) {
+        if (item && item.kind === 'workflow_plan' && !item.resolved) {
+          item.resolved = true;
+          if (noteText) item.note = noteText;
+          changed = true;
+        }
+      }
+      if (changed) save();
+    }
+
+    function addWorkflowPlanCard(wf, persist = true, opts = {}) {
+      clearEmpty();
+      removeStreaming();
+      finalizeThinking();
+      resolveWorkflowPlanCards('');
+      const plan = wf?.plan || {};
+      const steps = Array.isArray(plan.steps) ? plan.steps : [];
+      const resolved = Boolean(opts.resolved || (wf?.phase && !['plan', 'awaiting_approval'].includes(wf.phase)));
+      const noteText = opts.note || (wf?.phase === 'completed' ? 'Đã hoàn thành.' : 'Đã duyệt.');
+      if (persist) {
+        getSavedMessages().push({ kind: 'workflow_plan', workflow: wf, resolved, ...(resolved ? { note: noteText } : {}) });
+        save();
+      }
+      const card = document.createElement('article');
+      card.className = 'workflow-plan-card' + (resolved ? ' resolved' : '');
+
+      const head = document.createElement('div');
+      head.className = 'workflow-plan-head';
+      const title = document.createElement('span');
+      title.textContent = `Kế hoạch thực hiện · ${steps.length} bước`;
+      head.append(title);
+      card.append(head);
+
+      const planText = plan.raw_markdown || steps.map((s, i) => `${i + 1}. ${s.title || ''}`).join('\n');
+      if (planText) {
+        const body = document.createElement('div');
+        body.className = 'workflow-plan-body';
+        renderMarkdown(body, planText);
+        card.append(body);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'workflow-plan-actions';
+      if (resolved) {
+        const note = document.createElement('span');
+        note.className = 'workflow-plan-note';
+        note.textContent = noteText;
+        actions.append(note);
+      } else {
+        const execBtn = document.createElement('button');
+        execBtn.type = 'button';
+        execBtn.className = 'btn-primary workflow-approve-btn';
+        execBtn.textContent = 'Duyệt & Thực thi';
+        execBtn.disabled = getBusy();
+        execBtn.addEventListener('click', () => {
+          if (getBusy()) return;
+          resolveWorkflowPlanCards('Đã duyệt (Agent).');
+          approveWorkflowPlan?.(false);
+        });
+
+        const turboBtn = document.createElement('button');
+        turboBtn.type = 'button';
+        turboBtn.className = 'btn-secondary workflow-turbo-btn';
+        turboBtn.textContent = 'Thực thi (Turbo)';
+        turboBtn.disabled = getBusy();
+        turboBtn.addEventListener('click', () => {
+          if (getBusy()) return;
+          resolveWorkflowPlanCards('Đã duyệt (Turbo).');
+          approveWorkflowPlan?.(true);
+        });
+
+        const reviseBtn = document.createElement('button');
+        reviseBtn.type = 'button';
+        reviseBtn.className = 'btn-ghost workflow-revise-btn';
+        reviseBtn.textContent = 'Chỉnh kế hoạch';
+        reviseBtn.disabled = getBusy();
+        reviseBtn.addEventListener('click', () => {
+          if (getBusy()) return;
+          reviseWorkflowPlan?.();
+        });
+
+        actions.append(execBtn, turboBtn, reviseBtn);
+      }
+      card.append(actions);
+      $('messages').append(card);
+      pruneOldDomTurns();
+      if (persist) scrollBottom();
+    }
+
     function addUserMessage(text, persist = true, stepLimitNote = 'Đã tiếp tục.') {
       clearEmpty();
       finalizeThinking();
       removeStreaming();
-      if (persist) resolveStepLimitCards(stepLimitNote);
+      if (persist) {
+        resolveStepLimitCards(stepLimitNote);
+        resolveWorkflowPlanCards('Đã thay đổi yêu cầu.');
+      }
       if (text) setLastPrompt(text);
       if (persist) { getSavedMessages().push({ kind: 'user', text }); save(); }
       const wrap = document.createElement('article');
@@ -698,6 +807,8 @@
       addErrorMessage,
       addStepLimitCard,
       resolveStepLimitCards,
+      addWorkflowPlanCard,
+      resolveWorkflowPlanCards,
       addApprovalCard,
       expirePendingApprovals,
       addCheckpointRow,

@@ -11,6 +11,7 @@ export interface BrowserSettings {
   stop_selector: string;
   timeout_seconds: number;
   stable_seconds: number;
+  headless: boolean;
 }
 
 export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
@@ -21,6 +22,7 @@ export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
   stop_selector: 'button[aria-label="Stop"]',
   timeout_seconds: 180,
   stable_seconds: 4,
+  headless: false,
 };
 
 export function localDataDir(): string {
@@ -64,6 +66,10 @@ export function validateBrowserSettings(raw: unknown): BrowserSettings {
   if (typeof stableRaw !== 'number' || !Number.isFinite(stableRaw) || stableRaw < 1 || stableRaw > 20) {
     throw new Error('stable_seconds phải từ 1 đến 20');
   }
+  const headlessRaw = input.headless === undefined ? DEFAULT_BROWSER_SETTINGS.headless : input.headless;
+  if (typeof headlessRaw !== 'boolean') {
+    throw new Error('headless phải là boolean');
+  }
   return {
     url,
     input_selector: strField('input_selector', DEFAULT_BROWSER_SETTINGS.input_selector),
@@ -72,6 +78,7 @@ export function validateBrowserSettings(raw: unknown): BrowserSettings {
     stop_selector: strField('stop_selector', DEFAULT_BROWSER_SETTINGS.stop_selector),
     timeout_seconds: timeoutRaw,
     stable_seconds: stableRaw,
+    headless: headlessRaw,
   };
 }
 

@@ -131,11 +131,13 @@ export function connectAgent(base: string, token: string, start: AgentStart, han
       send(runId ? { type: 'resume', protocol_version: 2, run_id: runId, client_id: clientId, workspace: start.workspace, last_seq: lastSeq }
                  : { type: 'start', protocol_version: 2, prompt: start.prompt, workspace: start.workspace, provider: start.provider,
                      ...(start.mode ? { mode: start.mode } : {}),
+                     ...(start.workflow ? { workflow: start.workflow } : {}),
                      ...(start.environment ? { environment: start.environment } : {}),
                      session_id: start.session_id, active_file: start.active_file, max_steps: start.max_steps,
                      ...(start.selection ? { selection: start.selection } : {}),
                      ...(start.diagnostics?.length ? { diagnostics: start.diagnostics } : {}),
                      ...(start.attached_files?.length ? { attached_files: start.attached_files } : {}),
+                     ...(start.attached_images?.length ? { attached_images: start.attached_images } : {}),
                      ...(start.workspace_files?.length ? { workspace_files: start.workspace_files } : {}),
                      ...(start.project_instructions ? { project_instructions: start.project_instructions } : {}),
                      demo_language: start.demo_language,

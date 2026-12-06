@@ -1,9 +1,18 @@
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
 import * as fsSync from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Settings, validateBrowserSettings } from './config';
+import { MAX_ATTACHMENT_BODY_BYTES } from './attachments';
+import {
+  buildModelsResponse,
+  formatCompletionResponse,
+  formatOpenAiError,
+  formatStreamChunk,
+  parseChatCompletionRequest,
+} from './openai';
 import { BrowserProvider } from './providers';
 import { RunManager, type ProviderLike, validateStartMessage } from './runs';
 import { Store, TERMINAL_STATES, normalizeWorkspacePath } from './store';
@@ -11,9 +20,9 @@ import { Store, TERMINAL_STATES, normalizeWorkspacePath } from './store';
 function readPackageVersion(): string {
   try {
     const pkg = JSON.parse(fsSync.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')) as { version?: string };
-    return pkg.version || '0.4.3';
+    return pkg.version || '0.5.0';
   } catch {
-    return '0.4.3';
+    return '0.5.0';
   }
 }
 
@@ -125,6 +134,8 @@ export function createServer(options: {
           browser: settings.browser,
           browser_open: browser.context !== null,
           browser_busy: browser.busy,
+          quota: browser.lastQuota,
+          session_info: browser.sessionInfo,
         });
         return;
       }
@@ -149,6 +160,15 @@ export function createServer(options: {
 
       if (method === 'POST' && pathname === '/api/browser/open') {
         if (browser.busy) {
+          if (browser.page && !browser.page.isClosed()) {
+            try {
+              const out = await browser.focus();
+              sendJson(res, 200, out);
+            } catch (err) {
+              throw Object.assign(err instanceof Error ? err : new Error(String(err)), { status: 400 });
+            }
+            return;
+          }
           sendJson(res, 409, { detail: 'Browser đang chạy tác vụ' });
           return;
         }
@@ -175,6 +195,49 @@ export function createServer(options: {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/browser/quota') {
+        if (browser.busy) {
+          sendJson(res, 409, { detail: 'Không kiểm tra hạn mức trong lúc agent đang chạy' });
+          return;
+        }
+        try {
+          const out = await browser.readQuota();
+          sendJson(res, 200, out);
+        } catch (err) {
+          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { status: 400 });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/browser/wake') {
+        if (browser.busy) {
+          sendJson(res, 409, { detail: 'Browser đang chạy tác vụ' });
+          return;
+        }
+        try {
+          const out = await browser.wakeSession();
+          sendJson(res, 200, out);
+        } catch (err) {
+          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { status: 400 });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/attachments') {
+        const body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES) as Record<string, unknown>;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(res, 400, { detail: 'Yêu cầu đính kèm ảnh không hợp lệ' });
+          return;
+        }
+        try {
+          const attachments = await browser.attachments.stageBatch(body.images);
+          sendJson(res, 200, { ok: true, attachments });
+        } catch (err) {
+          throw Object.assign(err instanceof Error ? err : new Error(String(err)), { status: 400 });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/sessions') {
         const workspace = reqUrl.searchParams.get('workspace') || '';
         sendJson(res, 200, store.sessions(workspace));
@@ -190,6 +253,128 @@ export function createServer(options: {
           return;
         }
         sendJson(res, 200, { session, events: store.history(sessionId) });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/models') {
+        sendJson(res, 200, buildModelsResponse());
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/chat/completions') {
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
+        } catch (err) {
+          const status = (err as { status?: number }).status || 400;
+          sendJson(res, status, formatOpenAiError(err instanceof Error ? err.message : String(err), 'invalid_request_error'));
+          if (status === 413) res.once('finish', () => req.destroy());
+          return;
+        }
+        let parsed;
+        try {
+          parsed = parseChatCompletionRequest(body);
+        } catch (err) {
+          sendJson(res, 400, formatOpenAiError(err instanceof Error ? err.message : String(err), 'invalid_request_error'));
+          return;
+        }
+        const chatProvider = options.providerOverride?.chatComplete ? options.providerOverride : browser;
+        if (chatProvider === browser && browser.busy) {
+          sendJson(res, 409, formatOpenAiError('Browser đang chạy tác vụ khác; vui lòng thử lại sau.', 'server_error', 'browser_busy'));
+          return;
+        }
+        const staged = await browser.attachments.stageTempDir(parsed.decodedImages);
+        const completionId = 'chatcmpl-' + crypto.randomBytes(12).toString('hex');
+        const created = Math.floor(Date.now() / 1000);
+        try {
+          if (parsed.stream) {
+            const ac = new AbortController();
+            res.on('close', () => {
+              if (!res.writableEnded) ac.abort();
+            });
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive',
+              'X-Accel-Buffering': 'no',
+            });
+            res.write(formatStreamChunk({
+              id: completionId,
+              created,
+              model: parsed.model,
+              delta: { role: 'assistant', content: '' },
+              finishReason: null,
+            }));
+            const result = await chatProvider.chatComplete!(parsed.prompt, {
+              attachmentPaths: staged.paths,
+              signal: ac.signal,
+              onDelta: chunk => {
+                if (chunk && !res.writableEnded) {
+                  res.write(formatStreamChunk({
+                    id: completionId,
+                    created,
+                    model: parsed.model,
+                    delta: { content: chunk },
+                    finishReason: null,
+                  }));
+                }
+              },
+            });
+            if (!res.writableEnded) {
+              res.write(formatStreamChunk({
+                id: completionId,
+                created,
+                model: parsed.model,
+                delta: {},
+                finishReason: 'stop',
+              }));
+              if (parsed.includeUsage) {
+                res.write(formatStreamChunk({
+                  id: completionId,
+                  created,
+                  model: parsed.model,
+                  usage: {
+                    prompt_tokens: result.prompt_tokens,
+                    completion_tokens: result.completion_tokens,
+                    total_tokens: result.total_tokens,
+                  },
+                }));
+              }
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+          } else {
+            const result = await chatProvider.chatComplete!(parsed.prompt, {
+              attachmentPaths: staged.paths,
+            });
+            sendJson(res, 200, formatCompletionResponse({
+              id: completionId,
+              created,
+              model: parsed.model,
+              content: result.text,
+              usage: {
+                prompt_tokens: result.prompt_tokens,
+                completion_tokens: result.completion_tokens,
+                total_tokens: result.total_tokens,
+              },
+            }));
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (res.headersSent) {
+            if (!res.writableEnded) {
+              res.write(`data: ${JSON.stringify(formatOpenAiError(msg, 'server_error'))}\n\n`);
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+          } else {
+            sendJson(res, 502, formatOpenAiError(msg, 'server_error'));
+          }
+        } finally {
+          if (staged.dir) {
+            await fs.rm(staged.dir, { recursive: true, force: true }).catch(() => {});
+          }
+        }
         return;
       }
 
@@ -209,7 +394,11 @@ export function createServer(options: {
       sendJson(res, 404, { detail: 'Not found' });
     } catch (err) {
       const status = (err as { status?: number }).status || 500;
-      sendJson(res, status, { detail: err instanceof Error ? err.message : String(err) });
+      if (!res.headersSent) {
+        sendJson(res, status, { detail: err instanceof Error ? err.message : String(err) });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
       if (status === 413) res.once('finish', () => req.destroy());
     }
   });
@@ -388,6 +577,7 @@ export function createServer(options: {
     browser,
     manager,
     start(port = 8766, host = '127.0.0.1'): Promise<number> {
+      void browser.attachments.sweepExpired();
       return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(port, host, () => {

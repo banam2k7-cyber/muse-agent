@@ -52,9 +52,15 @@
     <label>CSS selector câu trả lời<input id="response_selector"></label>
     <label>CSS selector nút dừng (nếu có)<input id="stop_selector"></label>
     <label>Số bước tối đa mỗi lượt (0 = tự động: Chat 10 · Edit 20 · Agent 30)<input id="max_steps" type="number" min="0" max="50" step="1" placeholder="0"></label>
+    <label class="checkbox-row">
+      <input id="headless" type="checkbox">
+      <span>Chạy nền không hiện cửa sổ (Headless — chỉ bật sau khi đã đăng nhập)</span>
+    </label>
     <div class="config-actions">
       <button id="saveConfig" type="button" class="btn-primary">Lưu cấu hình</button>
       <button id="probe" type="button" class="btn-secondary">Kiểm tra selector</button>
+      <button id="checkQuota" type="button" class="btn-secondary">Xem hạn mức</button>
+      <button id="wakeVm" type="button" class="btn-secondary">Kiểm tra phiên</button>
       <button id="checkUpdate" type="button" class="btn-secondary">Kiểm tra cập nhật</button>
     </div>
     <pre id="probeResult" aria-live="polite"></pre>
@@ -87,7 +93,14 @@
 
   <footer class="composer-wrap">
     <div id="mentionMenu" class="mention-menu" hidden role="listbox" aria-label="Đính kèm file"></div>
-    <div id="statusLine" class="status-line" role="status">Sẵn sàng.</div>
+    <div id="workflowBar" class="workflow-bar" hidden aria-live="polite"></div>
+    <div class="status-row">
+      <div id="statusLine" class="status-line" role="status">Sẵn sàng.</div>
+      <div class="status-meta">
+        <span id="quotaBadge" class="meta-badge" hidden></span>
+        <span id="usageBadge" class="meta-badge" hidden></span>
+      </div>
+    </div>
     <div class="composer">
       <div id="chips" class="chips" aria-label="Ngữ cảnh đính kèm"></div>
       <label for="prompt" class="sr-only">Yêu cầu</label>
@@ -117,10 +130,17 @@
                 <svg class="mode-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8 3.5 9h4.2L7 14.2 12.5 7H8.3z"/></svg>
                 <span>Turbo</span>
               </button>
+              <button type="button" class="mode-option" data-mode="workflow" role="menuitemradio" aria-checked="false" title="Workflow: Lập kế hoạch (Plan) → Duyệt → Thực thi (Execute) → Kiểm chứng (Verify)">
+                <svg class="mode-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2 4 5.7 6.5 3.2M8.5 4.5h5M2.5 8.5 4 10l2.5-2.5M8.5 8.8h5M8.5 13h5M3.5 13h2"/></svg>
+                <span>Workflow</span>
+              </button>
             </div>
           </div>
           <button id="attach" type="button" class="icon-btn" title="Đính kèm file (@)" aria-label="Đính kèm file">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.2 7.5 7.4 13.3a3.2 3.2 0 0 1-4.5-4.5l6.2-6.2a2.1 2.1 0 0 1 3 3L6 11.7a1 1 0 0 1-1.4-1.4l5.2-5.2"/></svg>
+          </button>
+          <button id="attachImage" type="button" class="icon-btn" title="Đính kèm ảnh (hoặc Ctrl+V dán ảnh)" aria-label="Đính kèm ảnh">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.6"/><circle cx="5.5" cy="6.2" r="1"/><path d="M2.5 11.2 6 8l2.5 2.4 2-1.8 3 2.6"/></svg>
           </button>
         </div>
         <span class="composer-hint">Enter gửi · Shift+Enter xuống dòng</span>

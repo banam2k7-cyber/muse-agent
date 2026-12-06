@@ -95,7 +95,19 @@ async function tryGracefulShutdown(url, tokenPath) {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(2500),
     });
-    if (res.status === 200) return 'stopped';
+    if (res.status === 200) {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        try {
+          await fetch(`${url}/health`, { signal: AbortSignal.timeout(400) });
+          await new Promise(r => setTimeout(r, 150));
+        } catch {
+          break;
+        }
+      }
+      await new Promise(r => setTimeout(r, 300));
+      return 'stopped';
+    }
     if (res.status === 409) return 'busy';
     return 'other';
   } catch {
@@ -145,6 +157,19 @@ async function deploy() {
   const { vsixPath } = await pkgInfo();
 
   if (process.platform === 'win32') {
+    const winDataDir = process.env.MUSE_AGENT_DATA_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'MuseAgent');
+    const winTokenPath = path.join(winDataDir, 'auth-token');
+    const winUrls = [...new Set([
+      (process.env.MUSE_AGENT_BACKEND_URL || 'http://127.0.0.1:8766').replace(/\/+$/, ''),
+      'http://127.0.0.1:8766',
+      'http://127.0.0.1:8767',
+    ])];
+    for (const winUrl of winUrls) {
+      const winStatus = await tryGracefulShutdown(winUrl, winTokenPath);
+      if (winStatus === 'stopped') console.log(`Stopped Windows backend (${winUrl}) gracefully.`);
+      else if (winStatus === 'busy') throw new Error(`Windows backend (${winUrl}) has an active run holding the extension folder; stop the run first.`);
+    }
+
     console.log('2/3 Installing VSIX on Windows VS Code...');
     await exec('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(paths.repo, 'scripts', 'install-extension.ps1')]);
 
@@ -158,23 +183,15 @@ async function deploy() {
       const wslVsix = wslPathRes.stdout.trim();
       await exec('wsl', ['-d', wslDistro, '-e', serverBin, '--install-extension', wslVsix, '--force']);
       const wslStop = await exec('wsl', [
-        '-d', wslDistro, '-e', 'bash', '-c',
-        'DATA="${MUSE_AGENT_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/MuseAgent}"; TOK="$DATA/auth-token"; [ -f "$TOK" ] || { echo no-token; exit 0; }; URL="${MUSE_AGENT_BACKEND_URL:-http://127.0.0.1:8766}"; URL="${URL%/}"; CODE=$(printf "header = \\"Authorization: Bearer %s\\"\\n" "$(tr -d "\\r\\n" < "$TOK")" | curl -sS --max-time 2 -o /dev/null -w "%{http_code}" -X POST -K - "$URL/api/admin/shutdown" || echo 000); echo "$CODE"',
+        '-d', wslDistro, '-e', 'python3', '-c',
+        'import os, urllib.request, pathlib; p=pathlib.Path(os.path.expanduser(os.environ.get("MUSE_AGENT_DATA_DIR") or "~/.local/share/MuseAgent"))/"auth-token"; tok=p.read_text().strip() if p.exists() else ""; urls=list(dict.fromkeys([(os.environ.get("MUSE_AGENT_BACKEND_URL") or "http://127.0.0.1:8766").rstrip("/"), "http://127.0.0.1:8766", "http://127.0.0.1:8767"]));\nfor u in urls:\n  if not tok: break\n  try: print(u, urllib.request.urlopen(urllib.request.Request(u+"/api/admin/shutdown", method="POST", headers={"Authorization":"Bearer "+tok}), timeout=2).status)\n  except Exception: pass',
       ], { capture: true, allowFailure: true });
-      const code = wslStop.stdout.trim();
-      if (code === '200') console.log('Stopped WSL backend gracefully.');
-      else if (code === '409') console.log('WSL backend has an active run; skipped stopping it (reload after run finishes).');
-      else if (code !== '000' && code !== 'no-token') console.log('Note: stop any older WSL backend manually if still running.');
+      for (const line of wslStop.stdout.trim().split(/\r?\n/)) {
+        if (line.includes(' 200')) console.log(`Stopped WSL backend (${line.split(' ')[0]}) gracefully.`);
+      }
     } else {
       console.log(`WSL (${wslDistro}) VS Code Server not found; skipped WSL install.`);
     }
-
-    const winDataDir = process.env.MUSE_AGENT_DATA_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'MuseAgent');
-    const winUrl = (process.env.MUSE_AGENT_BACKEND_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
-    const winStatus = await tryGracefulShutdown(winUrl, path.join(winDataDir, 'auth-token'));
-    if (winStatus === 'stopped') console.log('Stopped Windows backend gracefully.');
-    else if (winStatus === 'busy') console.log('Windows backend has an active run; skipped stopping it (reload after run finishes).');
-    else if (winStatus === 'no-token' || winStatus === 'other') console.log('Note: stop any older Windows backend manually if still running.');
     return;
   }
 

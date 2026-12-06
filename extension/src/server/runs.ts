@@ -3,12 +3,34 @@ import * as fsSync from 'node:fs';
 import * as path from 'node:path';
 import { fingerprint } from '../journal';
 import type { ToolArgs, ToolName } from '../types';
+import { type AllowedImageMime, MAX_ATTACHED_IMAGES, MAX_IMAGE_BYTES } from './attachments';
 import { BrowserProvider, DemoProvider } from './providers';
 import type { Action } from './protocol';
 import { Store, TERMINAL_STATES, type RunRecord } from './store';
+import {
+  PLAN_MAX_STEPS,
+  type WorkflowRequestKind,
+  type WorkflowState,
+  buildExecutePhasePrompt,
+  buildPlanFinalizeNudge,
+  buildPlanPhasePrompt,
+  completePlanPhase,
+  createPlanState,
+  detectWorkflowTrigger,
+  evaluateExecuteFinal,
+  recordToolOutcome,
+  startExecutePhase,
+} from './workflow';
 
 import { DEFAULT_MAX_STEPS_BY_MODE, MAX_STEPS_CAP } from '../limits';
 export { DEFAULT_MAX_STEPS_BY_MODE, MAX_STEPS_CAP } from '../limits';
+
+export interface AttachedImageRef {
+  id: string;
+  name: string;
+  mime: AllowedImageMime;
+  size?: number;
+}
 
 export interface StartMessage {
   type: 'start';
@@ -22,6 +44,8 @@ export interface StartMessage {
   selection: { path: string; start_line: number; end_line: number; text: string } | null;
   diagnostics: Array<{ path: string; line: number; severity: 'error' | 'warning'; message: string; source?: string | null }> | null;
   attached_files: Array<{ path: string; content: string }> | null;
+  attached_images?: AttachedImageRef[] | null;
+  workflow?: WorkflowRequestKind | null;
   workspace_files: string[] | null;
   project_instructions: string | null;
   max_steps: number;
@@ -35,8 +59,8 @@ export function validateStartMessage(raw: unknown): StartMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('StartMessage không hợp lệ');
   const obj = raw as Record<string, unknown>;
   const allowed = new Set([
-    'type', 'prompt', 'workspace', 'provider', 'mode', 'environment', 'session_id',
-    'active_file', 'selection', 'diagnostics', 'attached_files', 'workspace_files',
+    'type', 'prompt', 'workspace', 'provider', 'mode', 'workflow', 'environment', 'session_id',
+    'active_file', 'selection', 'diagnostics', 'attached_files', 'attached_images', 'workspace_files',
     'project_instructions', 'max_steps', 'protocol_version', 'client_id', 'submission_id', 'demo_language',
   ]);
   for (const k of Object.keys(obj)) {
@@ -54,6 +78,9 @@ export function validateStartMessage(raw: unknown): StartMessage {
 
   const mode = obj.mode === undefined ? 'agent' : obj.mode;
   if (mode !== 'chat' && mode !== 'edit' && mode !== 'agent') throw new Error('mode không hợp lệ');
+
+  const workflow = obj.workflow === undefined ? null : obj.workflow;
+  if (workflow !== null && workflow !== 'plan' && workflow !== 'execute') throw new Error('workflow không hợp lệ');
 
   const demoLanguage = obj.demo_language === undefined ? 'javascript' : obj.demo_language;
   if (demoLanguage !== 'javascript' && demoLanguage !== 'python' && demoLanguage !== 'typescript') throw new Error('demo_language không hợp lệ');
@@ -119,6 +146,31 @@ export function validateStartMessage(raw: unknown): StartMessage {
     });
   }
 
+  let attachedImages: AttachedImageRef[] | null = null;
+  if (obj.attached_images !== undefined && obj.attached_images !== null) {
+    if (!Array.isArray(obj.attached_images) || obj.attached_images.length > MAX_ATTACHED_IMAGES) {
+      throw new Error('attached_images không hợp lệ');
+    }
+    attachedImages = obj.attached_images.map(item => {
+      const img = item as Record<string, unknown>;
+      if (!img || typeof img !== 'object' || Array.isArray(img)) throw new Error('attached_image không hợp lệ');
+      if (typeof img.id !== 'string' || !/^[a-f0-9]{16,64}$/.test(img.id)) throw new Error('attached_image.id không hợp lệ');
+      if (typeof img.name !== 'string' || img.name.length < 1 || img.name.length > 120) throw new Error('attached_image.name không hợp lệ');
+      if (img.mime !== 'image/png' && img.mime !== 'image/jpeg' && img.mime !== 'image/webp' && img.mime !== 'image/gif') {
+        throw new Error('attached_image.mime không hợp lệ');
+      }
+      if (img.size !== undefined && (typeof img.size !== 'number' || !Number.isInteger(img.size) || img.size < 1 || img.size > MAX_IMAGE_BYTES)) {
+        throw new Error('attached_image.size không hợp lệ');
+      }
+      return {
+        id: img.id,
+        name: img.name,
+        mime: img.mime,
+        ...(img.size !== undefined ? { size: img.size } : {}),
+      };
+    });
+  }
+
   let workspaceFiles: StartMessage['workspace_files'] = null;
   if (obj.workspace_files !== undefined && obj.workspace_files !== null) {
     if (!Array.isArray(obj.workspace_files) || obj.workspace_files.length > 80) throw new Error('workspace_files không hợp lệ');
@@ -134,12 +186,14 @@ export function validateStartMessage(raw: unknown): StartMessage {
     workspace: obj.workspace,
     provider,
     mode,
+    ...(workflow ? { workflow } : {}),
     environment,
     session_id: sessionId,
     active_file: activeFile,
     selection,
     diagnostics,
     attached_files: attachedFiles,
+    ...(attachedImages ? { attached_images: attachedImages } : {}),
     workspace_files: workspaceFiles,
     project_instructions: projectInstructions,
     max_steps: maxSteps,
@@ -218,6 +272,10 @@ function normalizeWorkspace(wsPath: string): string {
 
 export interface ProviderLike {
   generate(history: unknown[], step: number, ...rest: unknown[]): Promise<Action>;
+  chatComplete?(
+    prompt: string,
+    options?: { attachmentPaths?: string[]; onDelta?: (chunk: string) => void; signal?: AbortSignal },
+  ): Promise<{ text: string; prompt_tokens: number; completion_tokens: number; total_tokens: number }>;
 }
 
 export class RunManager {
@@ -301,6 +359,7 @@ export class RunManager {
     if (start.selection) userEvent.selection = start.selection;
     if (start.diagnostics) userEvent.diagnostics = start.diagnostics;
     if (start.attached_files) userEvent.attached_files = start.attached_files;
+    if (start.attached_images?.length) userEvent.attached_images = start.attached_images;
     if (start.workspace_files) userEvent.workspace_files = start.workspace_files.slice(0, 80).map(p => String(p).slice(0, 300));
     if (start.project_instructions) userEvent.project_instructions = start.project_instructions.slice(0, 4500);
 
@@ -437,7 +496,30 @@ export class RunManager {
         browserStarted = true;
       }
 
-      for (let step = 0; step < start.max_steps; step++) {
+      const seenReadOnly = new Map<string, number>();
+      const readOnlyTools = new Set(['list_files', 'read_file', 'search']);
+      const trigger = detectWorkflowTrigger(start.prompt, start.workflow);
+      const wfKind = trigger.kind;
+      const effectiveMode = wfKind === 'plan' ? 'chat' : (wfKind === 'execute' && start.mode === 'chat' ? 'agent' : start.mode);
+      const effectiveMaxSteps = wfKind === 'plan' ? Math.min(start.max_steps, PLAN_MAX_STEPS) : start.max_steps;
+      let wfState: WorkflowState | null = null;
+
+      if (wfKind === 'plan') {
+        const existingWf = this.store.getSession(sessionId)?.workflow_state ?? null;
+        const isRevision = Boolean(existingWf?.plan && (existingWf.phase === 'plan' || existingWf.phase === 'awaiting_approval'));
+        wfState = createPlanState(trigger.cleanPrompt, existingWf);
+        this.store.setWorkflowState(sessionId, wfState);
+        this.emit(runId, { type: 'workflow_state', workflow: wfState });
+        this.store.add(sessionId, 'system', { message: buildPlanPhasePrompt(trigger.cleanPrompt, isRevision) });
+      } else if (wfKind === 'execute') {
+        const existingWf = this.store.getSession(sessionId)?.workflow_state ?? null;
+        wfState = startExecutePhase(existingWf, trigger.cleanPrompt);
+        this.store.setWorkflowState(sessionId, wfState);
+        this.emit(runId, { type: 'workflow_state', workflow: wfState });
+        this.store.add(sessionId, 'system', { message: buildExecutePhasePrompt(wfState) });
+      }
+
+      for (let step = 0; step < effectiveMaxSteps; step++) {
         await this.executor(runId, rt.aborter.signal);
         const requestId = crypto.randomBytes(6).toString('hex');
         this.state(runId, 'generating', `Bước ${step + 1}: đang chờ ${start.provider}.`);
@@ -448,10 +530,21 @@ export class RunManager {
 
         let action: Action;
         if (provider === this.browser) {
-          action = await this.browser.generate(this.store.history(sessionId), step, requestId, progress, start.mode, rt.aborter.signal);
+          action = await this.browser.generate(
+            this.store.history(sessionId),
+            step,
+            requestId,
+            progress,
+            effectiveMode,
+            rt.aborter.signal,
+            step === 0 ? (start.attached_images ?? null) : null,
+          );
           this.store.thread(sessionId, this.browser.page?.url() || '', this.browser.cursor, this.browser.promptMode);
+        } else if (provider instanceof DemoProvider) {
+          action = await provider.generate(this.store.history(sessionId), step);
+          action.request_id = requestId;
         } else {
-          action = await provider.generate(this.store.history(sessionId), step, requestId, progress, start.mode, rt.aborter.signal);
+          action = await provider.generate(this.store.history(sessionId), step, requestId, progress, effectiveMode, rt.aborter.signal);
           action.request_id = requestId;
         }
         if (rt.aborter.signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -463,6 +556,33 @@ export class RunManager {
         this.store.add(sessionId, 'assistant', compactAction);
 
         if (action.type === 'final') {
+          if (wfKind === 'plan' && wfState) {
+            wfState = completePlanPhase(wfState, action.message);
+            this.store.setWorkflowState(sessionId, wfState);
+            this.store.add(sessionId, 'system', { kind: 'workflow_plan', workflow: wfState });
+            this.emit(runId, { type: 'workflow_plan', workflow: wfState });
+            this.emit(runId, { type: 'workflow_state', workflow: wfState });
+            this.state(runId, 'completed');
+            return;
+          }
+          if (wfKind === 'execute' && wfState) {
+            const decision = evaluateExecuteFinal(wfState);
+            if (decision.action === 'verify' && step + 1 < effectiveMaxSteps) {
+              this.store.setWorkflowState(sessionId, wfState);
+              this.emit(runId, { type: 'workflow_state', workflow: wfState });
+              this.state(runId, 'verifying', 'Đang kiểm chứng thay đổi (Verify)…');
+              this.store.add(sessionId, 'system', { message: decision.prompt });
+              continue;
+            }
+            if (wfState.phase !== 'completed') {
+              wfState.phase = 'completed';
+              if (wfState.plan?.steps) {
+                for (const s of wfState.plan.steps) s.status = 'done';
+              }
+            }
+            this.store.setWorkflowState(sessionId, wfState);
+            this.emit(runId, { type: 'workflow_state', workflow: wfState });
+          }
           this.emit(runId, { type: 'final', message: action.message });
           this.state(runId, 'completed');
           return;
@@ -473,14 +593,16 @@ export class RunManager {
           edit: new Set(['list_files', 'read_file', 'search', 'write_file', 'edit_file']),
           agent: new Set(['list_files', 'read_file', 'search', 'write_file', 'edit_file', 'run_command']),
         };
-        const allowed = allowedTools[start.mode];
+        const allowed = allowedTools[effectiveMode];
         const specs = action.type === 'tools'
           ? (action.calls || []).map(c => ({ tool: c.tool, args: c.args, message: c.message }))
           : [{ tool: action.tool!, args: action.args, message: action.message }];
+        let repeatedReadOnlyThisStep = false;
 
         for (const spec of specs) {
           if (!allowed.has(spec.tool)) {
-            const blocked = { ok: false, error: `Công cụ ${spec.tool} không được phép trong chế độ ${start.mode}. Hãy trả lời bằng final hoặc chỉ dùng công cụ được phép.` };
+            const modeLabel = wfKind === 'plan' ? 'Plan (chỉ-đọc)' : effectiveMode;
+            const blocked = { ok: false, error: `Công cụ ${spec.tool} không được phép trong chế độ ${modeLabel}. Hãy trả lời bằng final hoặc chỉ dùng công cụ được phép.` };
             this.store.add(sessionId, 'tool', { tool: spec.tool, ...blocked });
             this.emit(runId, { type: 'tool_result', tool: spec.tool, result: blocked });
             continue;
@@ -521,6 +643,10 @@ export class RunManager {
 
           this.store.add(sessionId, 'tool', { tool: spec.tool, ...result });
           this.emit(runId, { type: 'tool_result', tool: spec.tool, result, id: call.id });
+          if (wfState && wfKind === 'execute' && recordToolOutcome(wfState, spec.tool, spec.args, result)) {
+            this.store.setWorkflowState(sessionId, wfState);
+            this.emit(runId, { type: 'workflow_state', workflow: wfState });
+          }
           if (result.unknown) {
             this.state(runId, 'needs_reconciliation', 'Không rõ công cụ đã chạy đến đâu. Kiểm tra file/lệnh; không tự chạy lại.');
             return;
@@ -530,22 +656,38 @@ export class RunManager {
             this.state(runId, 'completed');
             return;
           }
+          if (readOnlyTools.has(spec.tool)) {
+            if (result.ok) {
+              const count = (seenReadOnly.get(call.fingerprint) || 0) + 1;
+              seenReadOnly.set(call.fingerprint, count);
+              if (count >= 2) repeatedReadOnlyThisStep = true;
+            }
+          } else if (result.ok) {
+            seenReadOnly.clear();
+          }
+        }
+        if (wfKind === 'plan' && step === effectiveMaxSteps - 2) {
+          this.store.add(sessionId, 'system', { message: buildPlanFinalizeNudge() });
+        } else if (repeatedReadOnlyThisStep) {
+          this.store.add(sessionId, 'system', {
+            message: 'You already ran the same read-only inspection without any file changes since then. Stop re-checking and finish now by returning {"protocol_version":2,"request_id":"<current request_id>","type":"final","message":"Tóm tắt kết quả bằng tiếng Việt"}.',
+          });
         }
       }
-      const pauseMsg = `Đã tạm dừng sau ${start.max_steps} bước. Kiểm tra thay đổi rồi bấm Tiếp tục nếu muốn chạy tiếp.`;
+      const pauseMsg = `Đã tạm dừng sau ${effectiveMaxSteps} bước. Kiểm tra thay đổi rồi bấm Tiếp tục nếu muốn chạy tiếp.`;
       this.store.add(sessionId, 'system', {
         kind: 'step_limit',
-        steps: start.max_steps,
-        mode: start.mode,
+        steps: effectiveMaxSteps,
+        mode: effectiveMode,
         message: pauseMsg,
       });
       this.emit(runId, {
         type: 'step_limit',
-        steps: start.max_steps,
-        mode: start.mode,
+        steps: effectiveMaxSteps,
+        mode: effectiveMode,
         message: pauseMsg,
       });
-      this.state(runId, 'completed', `Đã tạm dừng sau ${start.max_steps} bước.`);
+      this.state(runId, 'completed', `Đã tạm dừng sau ${effectiveMaxSteps} bước.`);
       return;
     } catch (err) {
       if ((err as Error)?.name === 'AbortError' || rt.aborter.signal.aborted) {
@@ -568,6 +710,9 @@ export class RunManager {
         });
       }
     } finally {
+      if (start.attached_images?.length) {
+        try { await this.browser.attachments.removeIds(start.attached_images); } catch { /* ignore */ }
+      }
       if (browserStarted) {
         try { await this.browser.endRun(wasCancelled); } catch { /* ignore cleanup failure */ }
       }

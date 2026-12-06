@@ -379,6 +379,20 @@ body {
   box-shadow: none;
   border-color: var(--muse-hairline-focus);
 }
+#configuration .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  margin-top: var(--sp-2);
+}
+#configuration .checkbox-row input[type="checkbox"] {
+  width: auto;
+  flex: none;
+  margin: 0;
+  accent-color: var(--muse-accent);
+  cursor: pointer;
+}
 .config-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1041,6 +1055,94 @@ body[data-mode="chat"] .code-apply-btn {
   opacity: 0.55;
 }
 
+/* Workflow Bar & Plan Card */
+.workflow-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  margin-bottom: 5px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--muse-hairline);
+  background: var(--muse-surface-raised);
+  font-size: 11px;
+  color: var(--muse-fg-body);
+}
+.workflow-bar[hidden] {
+  display: none;
+}
+.workflow-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.workflow-phase-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--muse-accent) 16%, var(--muse-bg));
+  color: var(--muse-fg);
+  border: 1px solid color-mix(in srgb, var(--muse-accent) 40%, var(--muse-hairline));
+}
+.workflow-bar-goal {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muse-muted);
+}
+.workflow-bar-count {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--muse-muted);
+}
+
+.workflow-plan-card {
+  flex-shrink: 0;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--muse-accent) 38%, var(--muse-hairline-strong));
+  background: var(--muse-surface-raised);
+  overflow: hidden;
+}
+.workflow-plan-card.resolved {
+  opacity: 0.78;
+  border-color: var(--muse-hairline);
+}
+.workflow-plan-head {
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muse-fg);
+  border-bottom: 1px solid var(--muse-hairline-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.workflow-plan-body {
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muse-fg-body);
+}
+.workflow-plan-actions {
+  padding: 8px 10px;
+  border-top: 1px solid var(--muse-hairline-soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.workflow-plan-note {
+  font-size: 11px;
+  color: var(--muse-muted);
+}
+
 /* ==========================================================================
    Phase 5: Empty State
    ========================================================================== */
@@ -1130,14 +1232,52 @@ body[data-mode="chat"] .code-apply-btn {
   background: var(--muse-bg);
 }
 
+.status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 6px;
+  min-width: 0;
+}
+
 .status-line {
   font-size: 11px;
   line-height: 1.4;
   color: var(--muse-muted);
-  padding: 0 2px 6px;
+  padding: 0;
+  min-width: 0;
+  flex: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.status-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.meta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--muse-hairline-soft);
+  background: var(--muse-surface-raised);
+  color: var(--muse-muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.meta-badge.warn {
+  color: var(--muse-error);
+  border-color: color-mix(in srgb, var(--muse-error) 35%, transparent);
+  background: var(--muse-error-soft);
 }
 
 /* Composer box: 10px radius, 1px muted border, border-darken-only on focus */
@@ -1199,6 +1339,10 @@ body[data-mode="chat"] .code-apply-btn {
   color: var(--muse-error);
   background: var(--muse-error-soft);
   font-family: var(--muse-font-sans);
+}
+.chip.img {
+  border-color: color-mix(in srgb, var(--muse-accent) 45%, var(--muse-hairline));
+  background: color-mix(in srgb, var(--muse-accent) 8%, var(--muse-bg));
 }
 .chip-label {
   white-space: nowrap;

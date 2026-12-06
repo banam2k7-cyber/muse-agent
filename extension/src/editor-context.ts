@@ -69,6 +69,48 @@ export async function collectEditorContext(root: string): Promise<{ activeFile?:
   return { activeFile, selection, diagnostics };
 }
 
+const normalizeTarget = (value: string) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+
+export async function collectFileDiagnostics(root: string, target: string, relPath: string, waitMs = 350): Promise<DiagnosticItem[]> {
+  let disposable: { dispose(): unknown } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const wanted = normalizeTarget(target);
+    await new Promise<void>(resolve => {
+      timer = setTimeout(resolve, Math.max(0, waitMs));
+      disposable = vscode.languages.onDidChangeDiagnostics(event => {
+        if (settle || !event.uris.some(uri => uri.scheme === 'file' && normalizeTarget(uri.fsPath) === wanted)) return;
+        settle = setTimeout(resolve, 80);
+      });
+    });
+    const items = vscode.languages.getDiagnostics(vscode.Uri.file(target));
+    const rank = (severity: 'error' | 'warning') => severity === 'error' ? 0 : 1;
+    const result: DiagnosticItem[] = [];
+    for (const item of items) {
+      const severity = item.severity === vscode.DiagnosticSeverity.Error ? 'error'
+        : item.severity === vscode.DiagnosticSeverity.Warning ? 'warning' : undefined;
+      const message = typeof item.message === 'string' ? item.message.trim() : '';
+      if (!severity || !message) continue;
+      result.push({
+        path: relPath,
+        line: item.range.start.line + 1,
+        severity,
+        message: message.slice(0, 400),
+        ...(item.source ? { source: String(item.source).slice(0, 80) } : {}),
+      });
+    }
+    result.sort((a, b) => rank(a.severity) - rank(b.severity) || a.line - b.line);
+    return result.slice(0, 15);
+  } catch {
+    return [];
+  } finally {
+    try { disposable?.dispose(); } catch { /* ignore */ }
+    if (timer) clearTimeout(timer);
+    if (settle) clearTimeout(settle);
+  }
+}
+
 export async function readAttachedFiles(root: string, attachedPaths?: string[]): Promise<AttachedFile[]> {
   if (!Array.isArray(attachedPaths) || !attachedPaths.length) return [];
   const tools = new WorkspaceTools(root);

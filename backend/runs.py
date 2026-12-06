@@ -9,6 +9,18 @@ import uuid
 from datetime import datetime, timezone
 
 from .providers import DemoProvider
+from .workflow import (
+    PLAN_MAX_STEPS,
+    build_execute_phase_prompt,
+    build_plan_finalize_nudge,
+    build_plan_phase_prompt,
+    complete_plan_phase,
+    create_plan_state,
+    detect_workflow_trigger,
+    evaluate_execute_final,
+    record_tool_outcome,
+    start_execute_phase,
+)
 
 TERMINAL = {'completed', 'cancelled', 'failed', 'needs_reconciliation'}
 
@@ -84,6 +96,8 @@ class RunManager:
             user_event['diagnostics'] = [item.model_dump() for item in start.diagnostics]
         if start.attached_files:
             user_event['attached_files'] = [item.model_dump() for item in start.attached_files]
+        if getattr(start, 'attached_images', None):
+            user_event['attached_images'] = [item.model_dump() for item in start.attached_images]
         if start.workspace_files:
             user_event['workspace_files'] = [str(p)[:300] for p in start.workspace_files[:80]]
         if start.project_instructions:
@@ -189,13 +203,41 @@ class RunManager:
             if provider is self.browser:
                 await provider.begin_run(self.db.get_session(session_id))
                 browser_started = True
-            for step in range(start.max_steps):
+            seen_read_only = {}
+            read_only_tools = {'list_files', 'read_file', 'search'}
+            wf_kind, clean_prompt = detect_workflow_trigger(start.prompt, getattr(start, 'workflow', None))
+            effective_mode = 'chat' if wf_kind == 'plan' else ('agent' if (wf_kind == 'execute' and start.mode == 'chat') else start.mode)
+            effective_max_steps = min(start.max_steps, PLAN_MAX_STEPS) if wf_kind == 'plan' else start.max_steps
+            wf_state = None
+            if wf_kind == 'plan':
+                existing_wf = (self.db.get_session(session_id) or {}).get('workflow_state')
+                is_revision = bool(existing_wf and existing_wf.get('plan') and existing_wf.get('phase') in {'plan', 'awaiting_approval'})
+                wf_state = create_plan_state(clean_prompt, existing_wf)
+                self.db.set_workflow_state(session_id, wf_state)
+                self.emit(run_id, {'type': 'workflow_state', 'workflow': wf_state})
+                self.db.add(session_id, 'system', {'message': build_plan_phase_prompt(clean_prompt, is_revision)})
+            elif wf_kind == 'execute':
+                existing_wf = (self.db.get_session(session_id) or {}).get('workflow_state')
+                wf_state = start_execute_phase(existing_wf, clean_prompt)
+                self.db.set_workflow_state(session_id, wf_state)
+                self.emit(run_id, {'type': 'workflow_state', 'workflow': wf_state})
+                self.db.add(session_id, 'system', {'message': build_execute_phase_prompt(wf_state)})
+
+            for step in range(effective_max_steps):
                 await self.executor(run_id)
                 request_id = uuid.uuid4().hex[:12]
                 self.state(run_id, 'generating', f'Bước {step+1}: đang chờ {start.provider}.')
                 progress = lambda event: self.emit_ephemeral(run_id, event) if event.get('type') == 'progress' else self.emit(run_id, event)
                 if provider is self.browser:
-                    action = await provider.generate(self.db.history(session_id), step, request_id=request_id, progress=progress, mode=start.mode)
+                    extra_kwargs = {'attached_images': start.attached_images} if (step == 0 and getattr(start, 'attached_images', None)) else {}
+                    action = await provider.generate(
+                        self.db.history(session_id),
+                        step,
+                        request_id=request_id,
+                        progress=progress,
+                        mode=effective_mode,
+                        **extra_kwargs,
+                    )
                     if provider.page:
                         self.db.thread(session_id, provider.page.url, provider.cursor, getattr(provider, 'prompt_mode', None))
                 else:
@@ -204,6 +246,28 @@ class RunManager:
                 action.check()
                 self.db.add(session_id, 'assistant', action.model_dump(exclude_none=True))
                 if action.type == 'final':
+                    if wf_kind == 'plan' and wf_state is not None:
+                        wf_state = complete_plan_phase(wf_state, action.message)
+                        self.db.set_workflow_state(session_id, wf_state)
+                        self.db.add(session_id, 'system', {'kind': 'workflow_plan', 'workflow': wf_state})
+                        self.emit(run_id, {'type': 'workflow_plan', 'workflow': wf_state})
+                        self.emit(run_id, {'type': 'workflow_state', 'workflow': wf_state})
+                        self.state(run_id, 'completed')
+                        return
+                    if wf_kind == 'execute' and wf_state is not None:
+                        decision, verify_prompt = evaluate_execute_final(wf_state)
+                        if decision == 'verify' and step + 1 < effective_max_steps and verify_prompt:
+                            self.db.set_workflow_state(session_id, wf_state)
+                            self.emit(run_id, {'type': 'workflow_state', 'workflow': wf_state})
+                            self.state(run_id, 'verifying', 'Đang kiểm chứng thay đổi (Verify)…')
+                            self.db.add(session_id, 'system', {'message': verify_prompt})
+                            continue
+                        if wf_state.get('phase') != 'completed':
+                            wf_state['phase'] = 'completed'
+                            for wf_step in (wf_state.get('plan') or {}).get('steps') or []:
+                                wf_step['status'] = 'done'
+                        self.db.set_workflow_state(session_id, wf_state)
+                        self.emit(run_id, {'type': 'workflow_state', 'workflow': wf_state})
                     self.emit(run_id, {'type': 'final', 'message': action.message})
                     self.state(run_id, 'completed')
                     return
@@ -211,11 +275,13 @@ class RunManager:
                     'chat': {'list_files', 'read_file', 'search'},
                     'edit': {'list_files', 'read_file', 'search', 'write_file', 'edit_file'},
                     'agent': {'list_files', 'read_file', 'search', 'write_file', 'edit_file', 'run_command'},
-                }[start.mode]
+                }[effective_mode]
                 specs = [(c.tool, c.args, c.message) for c in action.calls] if action.type == 'tools' else [(action.tool, action.args, action.message)]
+                repeated_read_only = False
                 for tool_name, tool_args, tool_msg in specs:
                     if tool_name not in allowed_tools:
-                        blocked = {'ok': False, 'error': f'Công cụ {tool_name} không được phép trong chế độ {start.mode}. Hãy trả lời bằng final hoặc chỉ dùng công cụ được phép.'}
+                        mode_label = 'Plan (chỉ-đọc)' if wf_kind == 'plan' else effective_mode
+                        blocked = {'ok': False, 'error': f'Công cụ {tool_name} không được phép trong chế độ {mode_label}. Hãy trả lời bằng final hoặc chỉ dùng công cụ được phép.'}
                         self.db.add(session_id, 'tool', {'tool': tool_name, **blocked})
                         self.emit(run_id, {'type': 'tool_result', 'tool': tool_name, 'result': blocked})
                         continue
@@ -243,6 +309,9 @@ class RunManager:
                                 raise TimeoutError('Hết 10 phút chờ duyệt/kết quả công cụ; kiểm tra thao tác trước khi thử lại')
                     self.db.add(session_id, 'tool', {'tool': tool_name, **result})
                     self.emit(run_id, {'type': 'tool_result', 'tool': tool_name, 'result': result, 'id': call['id']})
+                    if wf_state is not None and wf_kind == 'execute' and record_tool_outcome(wf_state, tool_name, tool_args, result):
+                        self.db.set_workflow_state(session_id, wf_state)
+                        self.emit(run_id, {'type': 'workflow_state', 'workflow': wf_state})
                     if result.get('unknown'):
                         self.state(run_id, 'needs_reconciliation', 'Không rõ công cụ đã chạy đến đâu. Kiểm tra file/lệnh; không tự chạy lại.')
                         return
@@ -250,20 +319,34 @@ class RunManager:
                         self.emit(run_id, {'type': 'final', 'message': 'Đã dừng vì bạn từ chối thao tác.'})
                         self.state(run_id, 'completed')
                         return
-            pause_msg = f'Đã tạm dừng sau {start.max_steps} bước. Kiểm tra thay đổi rồi bấm Tiếp tục nếu muốn chạy tiếp.'
+                    if tool_name in read_only_tools:
+                        if result.get('ok'):
+                            count = seen_read_only.get(call['fingerprint'], 0) + 1
+                            seen_read_only[call['fingerprint']] = count
+                            if count >= 2:
+                                repeated_read_only = True
+                    elif result.get('ok'):
+                        seen_read_only.clear()
+                if wf_kind == 'plan' and step == effective_max_steps - 2:
+                    self.db.add(session_id, 'system', {'message': build_plan_finalize_nudge()})
+                elif repeated_read_only:
+                    self.db.add(session_id, 'system', {
+                        'message': 'You already ran the same read-only inspection without any file changes since then. Stop re-checking and finish now by returning {"protocol_version":2,"request_id":"<current request_id>","type":"final","message":"Tóm tắt kết quả bằng tiếng Việt"}.',
+                    })
+            pause_msg = f'Đã tạm dừng sau {effective_max_steps} bước. Kiểm tra thay đổi rồi bấm Tiếp tục nếu muốn chạy tiếp.'
             self.db.add(session_id, 'system', {
                 'kind': 'step_limit',
-                'steps': start.max_steps,
-                'mode': start.mode,
+                'steps': effective_max_steps,
+                'mode': effective_mode,
                 'message': pause_msg,
             })
             self.emit(run_id, {
                 'type': 'step_limit',
-                'steps': start.max_steps,
-                'mode': start.mode,
+                'steps': effective_max_steps,
+                'mode': effective_mode,
                 'message': pause_msg,
             })
-            self.state(run_id, 'completed', f'Đã tạm dừng sau {start.max_steps} bước.')
+            self.state(run_id, 'completed', f'Đã tạm dừng sau {effective_max_steps} bước.')
             return
         except asyncio.CancelledError:
             cancelled = True
@@ -277,6 +360,9 @@ class RunManager:
             self.emit(run_id, {'type': 'error', 'message': str(exc)[:2000], 'state': state,
                                **({'detail': exc.raw_reply} if getattr(exc, 'raw_reply', None) else {})})
         finally:
+            if getattr(start, 'attached_images', None):
+                with contextlib.suppress(Exception):
+                    self.browser.attachments.remove_ids(start.attached_images)
             if browser_started:
                 with contextlib.suppress(Exception):
                     await self.browser.end_run(cancelled=cancelled)

@@ -2,7 +2,7 @@
   "name": "muse-agent-trial",
   "displayName": "Muse Agent (Bản dùng thử)",
   "description": "Agent local cho Muse Browser: chat, sửa file, chạy lệnh và lưu lịch sử — cài 1 file VSIX dùng ngay.",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "publisher": "local-muse",
   "engines": {
     "vscode": "^1.95.0"

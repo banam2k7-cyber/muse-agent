@@ -2,6 +2,21 @@
 
 Mọi thay đổi đáng chú ý của **Muse Agent** được ghi lại tại đây.
 
+## [0.5.0] - 2026-12-06
+
+### Mới & Cải tiến
+- **Đính kèm ảnh (Multimodal), Headless mode & Local OpenAI API Gateway:**
+  - Hỗ trợ đính kèm ảnh (`image/png`, `jpeg`, `webp`, `gif`) trực tiếp từ chat và tải lên trình duyệt Muse.
+  - Thêm chế độ chạy nền (**Headless**) tùy chọn trong Cấu hình Muse.
+  - Mở local OpenAI-compatible API gateway (`/v1/models`, `/v1/chat/completions`, hỗ trợ cả streaming SSE và non-stream) trên cả Node và Python backend.
+- **Agentic Workflow lớp 1 (`Plan → Execute → Verify`):**
+  - Tách state machine workflow ra module riêng đồng bộ 2 server (`extension/src/server/workflow.ts` và `backend/workflow.py`), lưu trạng thái pha vào SQLite/Store.
+  - Bổ sung giao diện Plan Card, thanh trạng thái workflow và lệnh `/workflow` để lập kế hoạch trước khi thực thi và tự kiểm tra sau khi sửa code.
+- **Nâng cấp Harness cho phiên lập trình dài:**
+  - **Auto-diagnostics:** Tự động thu thập lỗi/cảnh báo mới từ Language Server sau mỗi lần `write_file`/`edit_file` và đính kèm ngay vào `tool_result`.
+  - **`read_file` theo khoảng dòng & ngữ cảnh `edit_file` trượt:** Hỗ trợ `start_line`/`end_line` (1-based inclusive, vẫn trả `sha256` toàn file + `total_lines`), đồng thời trả `nearby_snippet`/`hint_start_line`/`hint_end_line`/`match_lines`/`current_sha256` khi `edit_file` không khớp hoặc khớp nhiều chỗ.
+  - **Auto-compaction:** Tự động nén lịch sử thông minh (`<compacted_history>` khi bootstrap phiên dài và `<memory_refresh>` định kỳ mỗi 16 lượt) ở cả Node và Python, bảo toàn mục tiêu, `<project_instructions>` và `sha256` file mới nhất.
+
 ## [0.4.3] - 2026-12-05
 
 ### Mới & Cải tiến

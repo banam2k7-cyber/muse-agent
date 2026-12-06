@@ -1,4 +1,4 @@
-import type { AgentMode, AgentStart, BrowserStatus, HistoryResponse, Provider, Session, WebviewMessage } from './types';
+import type { AgentMode, AgentStart, AllowedImageMime, AttachedImageRef, BrowserStatus, HistoryResponse, Provider, Session, WebviewMessage, WorkflowKind } from './types';
 import type { UpdateBannerState } from './updater';
 import * as vscode from 'vscode';
 import * as path from 'node:path';
@@ -138,6 +138,45 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
       if (picked?.length) send({ type: 'attached', paths: picked.slice(0, 5) });
     },
 
+    async pickImages() {
+      const uris = await vscode.window.showOpenDialog({
+        canSelectMany: true,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        filters: { 'Hình ảnh': ['png', 'jpg', 'jpeg', 'webp', 'gif'] },
+        title: 'Đính kèm ảnh cho Muse Agent',
+      });
+      if (!uris?.length) return;
+      const extMime: Record<string, AllowedImageMime> = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
+      const images: Array<{ name: string; mime: AllowedImageMime; size: number; data_b64: string }> = [];
+      let skipped = 0;
+      for (const uri of uris.slice(0, 4)) {
+        const ext = path.extname(uri.fsPath).toLowerCase();
+        const mime = extMime[ext];
+        if (!mime) { skipped++; continue; }
+        const buf = await fs.readFile(uri.fsPath);
+        if (!buf.length || buf.length > 5 * 1024 * 1024) { skipped++; continue; }
+        images.push({
+          name: path.basename(uri.fsPath).slice(0, 120),
+          mime,
+          size: buf.length,
+          data_b64: buf.toString('base64'),
+        });
+      }
+      if (images.length) send({ type: 'attached_images', images });
+      if (uris.length > 4) {
+        send({ type: 'status', message: 'Chỉ chọn tối đa 4 ảnh đầu tiên mỗi lượt.' });
+      } else if (skipped > 0) {
+        send({ type: 'status', message: `Đã bỏ qua ${skipped} ảnh (chỉ hỗ trợ PNG/JPG/WEBP/GIF ≤ 5 MB).` });
+      }
+    },
+
     async draft(message) {
       const root = ctrl.getCurrentRoot();
       if (root && typeof message.prompt === 'string' && message.prompt.length <= 12000 && message.provider && ['demo', 'browser'].includes(message.provider)) {
@@ -222,7 +261,14 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           throw new Error('Có tác vụ chưa kết thúc. Bấm Tiếp tục hoặc Dừng trước khi gửi yêu cầu mới.');
         }
         if (!vscode.workspace.isTrusted) throw new Error('Workspace chưa được đánh dấu Trusted.');
-        if (typeof message.prompt !== 'string' || !message.prompt.trim() || message.prompt.length > 12000) {
+        const hasImages = Array.isArray(message.attachedImages) && message.attachedImages.length > 0;
+        const workflowKind: WorkflowKind | undefined = message.workflow === 'plan' || message.workflow === 'execute' ? message.workflow : undefined;
+        const promptText = typeof message.prompt === 'string' && message.prompt.trim()
+          ? message.prompt.trim()
+          : (workflowKind === 'execute'
+            ? 'Thực thi kế hoạch đã duyệt.'
+            : (hasImages ? 'Hãy phân tích hình ảnh đính kèm.' : ''));
+        if (!promptText || promptText.length > 12000) {
           throw new Error('Nhập yêu cầu từ 1 đến 12.000 ký tự.');
         }
         const requestedProvider: Provider = message.provider || 'browser';
@@ -240,9 +286,20 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           collectWorkspaceFiles(root, 60),
           readProjectInstructions(root, 4000),
         ]);
+        let attachedImages: AttachedImageRef[] = [];
+        if (hasImages) {
+          const uploaded = await ctrl.api<{ attachments: AttachedImageRef[] }>('/api/attachments', 'POST', {
+            images: message.attachedImages!.slice(0, 4),
+          });
+          attachedImages = uploaded.attachments || [];
+        }
         if (startAborted) {
-          if (!message.isContinue && typeof message.prompt === 'string' && message.prompt) {
-            send({ type: 'restore_prompt', prompt: message.prompt });
+          if (!message.isContinue && ((typeof message.prompt === 'string' && message.prompt) || hasImages)) {
+            send({
+              type: 'restore_prompt',
+              prompt: typeof message.prompt === 'string' ? message.prompt : '',
+              ...(hasImages ? { attachedImages: message.attachedImages } : {}),
+            });
           }
           return;
         }
@@ -255,10 +312,11 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           await context.globalState.update('clientId', clientId);
         }
         const startPayload: AgentStart = {
-          prompt: message.prompt.trim(),
+          prompt: promptText,
           workspace: root,
           provider: requestedProvider,
           mode: requestedMode,
+          ...(workflowKind ? { workflow: workflowKind } : {}),
           environment: detectEnvironment(),
           session_id: ctrl.getSessionId(),
           active_file: editorContext.activeFile,
@@ -266,6 +324,7 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
           ...(useSelection ? { selection: useSelection } : {}),
           ...(useDiagnostics.length ? { diagnostics: useDiagnostics } : {}),
           ...(attachedFiles.length ? { attached_files: attachedFiles } : {}),
+          ...(attachedImages.length ? { attached_images: attachedImages } : {}),
           ...(workspaceFiles.length ? { workspace_files: workspaceFiles } : {}),
           ...(projectInstructions ? { project_instructions: projectInstructions } : {}),
           protocol_version: 2,
@@ -281,15 +340,20 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
             ctrl.stopRunning();
             return;
           }
-          send({ type: 'user', message: message.prompt });
+          send({ type: 'user', message: promptText });
         } catch (error) {
           ctrl.setRunAutoApprove(false);
           await ctrl.remember(undefined);
           throw error;
         }
       } catch (error) {
-        if (!message.isContinue && typeof message.prompt === 'string' && message.prompt) {
-          send({ type: 'restore_prompt', prompt: message.prompt });
+        const hasImgs = Array.isArray(message.attachedImages) && message.attachedImages.length > 0;
+        if (!message.isContinue && ((typeof message.prompt === 'string' && message.prompt) || hasImgs)) {
+          send({
+            type: 'restore_prompt',
+            prompt: typeof message.prompt === 'string' ? message.prompt : '',
+            ...(hasImgs ? { attachedImages: message.attachedImages } : {}),
+          });
         }
         throw error;
       } finally {
@@ -342,7 +406,12 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
         await ctrl.api('/api/browser/config', 'PUT', message.config);
         const status = await ctrl.api<BrowserStatus>('/api/status');
         send({ type: 'backend', ...status });
-        send({ type: 'status', message: 'Đã lưu cấu hình Muse. Mở trình duyệt và đăng nhập rồi gửi yêu cầu.' });
+        send({
+          type: 'status',
+          message: status.browser?.headless
+            ? 'Đã lưu cấu hình Muse (Chế độ chạy nền Headless). Bạn có thể gửi yêu cầu ngay.'
+            : 'Đã lưu cấu hình Muse. Mở trình duyệt và đăng nhập rồi gửi yêu cầu.',
+        });
       } catch (err) {
         if (savedMaxSteps !== undefined) {
           const label = savedMaxSteps === 0 ? 'tự động' : String(savedMaxSteps);
@@ -354,15 +423,27 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
     },
 
     async openBrowser() {
-      const result = await ctrl.api<{ message?: string }>('/api/browser/open', 'POST');
+      const result = await ctrl.api<{ message?: string; focused?: boolean; headless?: boolean }>('/api/browser/open', 'POST');
       const status = await ctrl.api<BrowserStatus>('/api/status');
       send({ type: 'backend', ...status });
-      send({ type: 'status', message: result.message || 'Đã mở trình duyệt Muse.' });
+      if (!ctrl.isRunning() || result.headless) {
+        send({ type: 'status', message: result.message || 'Đã mở trình duyệt Muse.' });
+      }
     },
 
     async probe() {
       const result = await ctrl.api('/api/browser/probe', 'POST');
       send({ type: 'probe', ...result });
+    },
+
+    async quota() {
+      const result = await ctrl.api('/api/browser/quota', 'POST');
+      send({ type: 'quota', ...result });
+    },
+
+    async wake() {
+      const result = await ctrl.api('/api/browser/wake', 'POST');
+      send({ type: 'session_check', ...result });
     },
 
     async updateCheck() {
@@ -388,15 +469,19 @@ export function createMessageHandler(ctrl: WebviewHostController): (message: Web
       await ctrl.openUpdateRelease?.();
     },
   };
-  const busyBlocked = new Set(['undo', 'start', 'new', 'history', 'saveConfig', 'openBrowser', 'probe']);
+  const busyBlocked = new Set(['undo', 'start', 'new', 'history', 'saveConfig', 'probe', 'quota', 'wake']);
 
   return async (message: WebviewMessage) => {
     if (!message || typeof message !== 'object' || typeof message.type !== 'string' || !Object.hasOwn(handlers, message.type)) return;
     const fn = handlers[message.type];
     if (busyBlocked.has(message.type) && ctrl.isRunning()) {
       if (message.type === 'undo') send({ type: 'undo_failed', id: message.undoId });
-      if (message.type === 'start' && !message.isContinue && typeof message.prompt === 'string' && message.prompt) {
-        send({ type: 'restore_prompt', prompt: message.prompt });
+      if (message.type === 'start' && !message.isContinue && ((typeof message.prompt === 'string' && message.prompt) || message.attachedImages?.length)) {
+        send({
+          type: 'restore_prompt',
+          prompt: typeof message.prompt === 'string' ? message.prompt : '',
+          ...(message.attachedImages?.length ? { attachedImages: message.attachedImages } : {}),
+        });
       }
       throw new Error('Tác vụ đang chạy; bấm Dừng trước khi hoàn tác, đổi chat hoặc cấu hình.');
     }

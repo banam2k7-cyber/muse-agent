@@ -18,6 +18,7 @@ class BrowserSettings(BaseModel):
     stop_selector: str = 'button[aria-label="Stop"]'
     timeout_seconds: int = Field(default=180, ge=10, le=600)
     stable_seconds: float = Field(default=4, ge=1, le=20)
+    headless: bool = False
 
     @field_validator("url")
     @classmethod

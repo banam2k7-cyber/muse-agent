@@ -5,15 +5,22 @@ const $ = id => document.getElementById(id);
 let busy = false;
 let recoveryAvailable = false;
 let openingBrowser = false;
+let checkingQuota = false;
+let wakingVm = false;
 let mode = 'agent';
 let browserConfig = { timeout_seconds: 180, stable_seconds: 4 };
 let savedMessages = [], seenEvents = new Set(), workspace = '';
 let lastPrompt = '';
 let attachedPaths = [];
+let attachedImages = [];
 let emptyTemplate = null;
 let connectionState = { online: false, text: 'Đang kiểm tra kết nối Muse Browser…' };
 let updateState = { status: 'idle' };
 let pendingStepContinue = false;
+let workflowState = null;
+let pendingWorkflowRevise = false;
+let sessionUsage = { prompt: 0, completion: 0, total: 0, turns: 0, lastMs: 0 };
+let lastQuota = null;
 
 const saved = vscode.getState?.();
 let saveTimer;
@@ -24,6 +31,7 @@ const save = () => {
   vscode.setState?.({
     workspace, mode, messages: savedMessages, prompt: $('prompt').value,
     seen: [...seenEvents], attachedPaths: attachedPaths.slice(0, 5),
+    sessionUsage, lastQuota, workflowState,
   });
 };
 const saveDebounced = () => {
@@ -69,12 +77,17 @@ const renderer = createRenderer({
     const promptToRun = targetPrompt || lastPrompt;
     if (busy || !promptToRun) return;
     const currentMode = mode;
-    setLastPrompt(promptToRun);
+    const isWf = currentMode === 'workflow' || /^\/workflow\b/i.test(promptToRun);
+    const wfKind = isWf
+      ? ((workflowState && (workflowState.phase === 'execute' || workflowState.phase === 'verify')) ? 'execute' : 'plan')
+      : undefined;
+    lastPrompt = promptToRun;
     post('start', {
       prompt: promptToRun,
       provider: 'browser',
-      mode: currentMode === 'turbo' ? 'agent' : currentMode,
-      autoApprove: currentMode === 'turbo',
+      mode: isWf ? 'agent' : (currentMode === 'turbo' ? 'agent' : currentMode),
+      autoApprove: !isWf && currentMode === 'turbo',
+      ...(wfKind ? { workflow: wfKind } : {}),
       includeSelection: true,
       includeDiagnostics: true,
       attachedPaths: attachedPaths.slice(0, 5),
@@ -85,11 +98,14 @@ const renderer = createRenderer({
     if (busy) return;
     const currentMode = mode;
     pendingStepContinue = true;
+    const inWfExec = workflowState && (workflowState.phase === 'execute' || workflowState.phase === 'verify');
+    const wfKind = inWfExec ? 'execute' : ((currentMode === 'workflow' || workflowState?.phase === 'plan') ? 'plan' : undefined);
     post('start', {
       prompt: 'Tiếp tục hoàn thành yêu cầu trên từ bước vừa tạm dừng.',
       provider: 'browser',
-      mode: currentMode === 'turbo' ? 'agent' : currentMode,
-      autoApprove: currentMode === 'turbo',
+      mode: (wfKind || currentMode === 'turbo') ? 'agent' : currentMode,
+      autoApprove: wfKind === 'plan' ? false : currentMode === 'turbo',
+      ...(wfKind ? { workflow: wfKind } : {}),
       includeSelection: false,
       includeDiagnostics: true,
       attachedPaths: [],
@@ -97,20 +113,45 @@ const renderer = createRenderer({
     });
     setBusy(true);
   },
+  approveWorkflowPlan: autoApprove => {
+    if (busy) return;
+    post('start', {
+      prompt: 'Thực thi kế hoạch đã duyệt.',
+      provider: 'browser',
+      mode: 'agent',
+      autoApprove: Boolean(autoApprove),
+      workflow: 'execute',
+      includeSelection: false,
+      includeDiagnostics: true,
+      attachedPaths: [],
+    });
+    setBusy(true);
+  },
+  reviseWorkflowPlan: () => {
+    if (busy) return;
+    pendingWorkflowRevise = true;
+    renderer.setStatus('Nhập điều chỉnh cho kế hoạch rồi bấm Enter…');
+    $('prompt').focus();
+  },
 });
 
 function setBusy(value) {
   busy = Boolean(value);
-  for (const id of ['new', 'history', 'saveConfig', 'probe', 'attach', 'modeTrigger', 'resume']) $(id).disabled = busy;
+  for (const id of ['new', 'history', 'saveConfig', 'probe', 'attach', 'attachImage', 'modeTrigger', 'resume']) {
+    if ($(id)) $(id).disabled = busy;
+  }
+  $('checkQuota').disabled = busy || checkingQuota;
+  $('wakeVm').disabled = busy || wakingVm;
   for (const btn of document.querySelectorAll('.retry-btn')) btn.disabled = busy;
   for (const btn of document.querySelectorAll('.step-limit-card:not(.resolved) .continue-step-btn')) btn.disabled = busy;
+  for (const btn of document.querySelectorAll('.workflow-plan-card:not(.resolved) button')) btn.disabled = busy;
   for (const btn of ($('updateBanner')?.querySelectorAll('.update-install-btn') || [])) btn.disabled = busy;
   if (busy) composer.closeModeMenu();
-  $('openBrowser').disabled = busy || openingBrowser;
+  $('openBrowser').disabled = openingBrowser;
   const showStop = busy || recoveryAvailable;
   $('stop').hidden = !showStop;
   $('send').hidden = showStop;
-  $('send').disabled = busy || !$('prompt').value.trim();
+  $('send').disabled = busy || (!$('prompt').value.trim() && !attachedImages.length);
   if (!busy) {
     renderer.removeStreaming();
     renderer.finalizeThinking();
@@ -126,6 +167,13 @@ composer = window.MuseComposer.createComposer({
   setModeState: next => { mode = next; },
   getAttachedPaths: () => attachedPaths,
   setAttachedPaths: next => { attachedPaths = next; },
+  getAttachedImages: () => attachedImages,
+  setAttachedImages: next => { attachedImages = next; },
+  consumeWorkflowRevise: () => {
+    const val = pendingWorkflowRevise;
+    pendingWorkflowRevise = false;
+    return val;
+  },
   save,
   saveDebounced,
   saveDraft,
@@ -265,14 +313,28 @@ function renderUpdateBanner(state) {
 }
 
 for (const id of ['new', 'history', 'probe', 'resume']) $(id).addEventListener('click', () => post(id));
+$('checkQuota').addEventListener('click', () => {
+  if (busy || checkingQuota) return;
+  checkingQuota = true;
+  $('checkQuota').disabled = true;
+  renderer.setStatus('Đang đọc hạn mức Muse…');
+  post('quota');
+});
+$('wakeVm').addEventListener('click', () => {
+  if (busy || wakingVm) return;
+  wakingVm = true;
+  $('wakeVm').disabled = true;
+  renderer.setStatus('Đang kiểm tra phiên & Cloud VM Muse…');
+  post('wake');
+});
 $('checkUpdate').addEventListener('click', () => post('updateCheck'));
 $('stop').addEventListener('click', () => { renderer.expirePendingApprovals(); post('stop'); });
 $('refresh').addEventListener('click', () => { renderer.setStatus('Đang kết nối backend…'); post('refresh'); });
 $('openBrowser').addEventListener('click', () => {
-  if (busy || openingBrowser) return;
+  if (openingBrowser) return;
   openingBrowser = true;
   $('openBrowser').disabled = true;
-  renderer.setStatus('Đang mở trình duyệt Muse…');
+  if (!busy) renderer.setStatus('Đang mở trình duyệt Muse…');
   post('openBrowser');
 });
 $('settings').addEventListener('click', () => {
@@ -287,6 +349,7 @@ $('closeConfig').addEventListener('click', () => {
 $('saveConfig').addEventListener('click', () => {
   const config = { ...browserConfig };
   for (const name of ['url', 'input_selector', 'send_selector', 'response_selector', 'stop_selector']) config[name] = $(name).value.trim();
+  if ($('headless')) config.headless = Boolean($('headless').checked);
   const maxStepsInput = $('max_steps');
   let maxSteps = 0;
   if (maxStepsInput) {
@@ -316,9 +379,89 @@ function recordCompletedStep(tool, ok, result, callId = null) {
   }
 }
 
+function formatCompactTokens(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k';
+  return String(Math.round(n));
+}
+
+function renderUsageBadge() {
+  const el = $('usageBadge');
+  if (!el) return;
+  if (!sessionUsage.total) {
+    el.hidden = true;
+    el.textContent = '';
+    el.title = '';
+    return;
+  }
+  el.hidden = false;
+  el.textContent = `~${formatCompactTokens(sessionUsage.total)} tok`;
+  const sec = sessionUsage.lastMs ? ` · Gần nhất: ${(sessionUsage.lastMs / 1000).toFixed(1)}s` : '';
+  el.title = `Ước lượng phiên (${sessionUsage.turns} lượt): ~${sessionUsage.prompt} prompt + ~${sessionUsage.completion} trả lời = ~${sessionUsage.total} tokens${sec}`;
+}
+
+function renderQuotaBadge(quota) {
+  const el = $('quotaBadge');
+  if (!el) return;
+  if (!quota || !quota.found || typeof quota.weekly_used_pct !== 'number') {
+    el.hidden = true;
+    el.textContent = '';
+    el.title = '';
+    el.classList.remove('warn');
+    return;
+  }
+  el.hidden = false;
+  el.textContent = `Quota ${quota.weekly_used_pct}%`;
+  el.classList.toggle('warn', quota.weekly_used_pct >= 90);
+  const parts = [];
+  if (quota.plan) parts.push(quota.plan);
+  parts.push(`Tuần: ${quota.weekly_used_pct}% đã dùng`);
+  if (quota.weekly_reset) parts.push(`Reset: ${quota.weekly_reset}`);
+  if (quota.extra_left) parts.push(`Bổ sung: ${quota.extra_left}`);
+  el.title = parts.join(' · ');
+}
+
+const WORKFLOW_PHASE_LABELS = {
+  plan: 'Plan',
+  awaiting_approval: 'Chờ duyệt',
+  execute: 'Execute',
+  verify: 'Verify',
+  completed: 'Xong',
+};
+
+function renderWorkflowBar(wf) {
+  const bar = $('workflowBar');
+  if (!bar) return;
+  if (!wf || typeof wf !== 'object') {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  const left = document.createElement('div');
+  left.className = 'workflow-bar-left';
+  const pill = document.createElement('span');
+  pill.className = 'workflow-phase-pill';
+  pill.textContent = WORKFLOW_PHASE_LABELS[wf.phase] || wf.phase || 'Workflow';
+  const goal = document.createElement('span');
+  goal.className = 'workflow-bar-goal';
+  goal.textContent = wf.plan?.summary || wf.goal || '';
+  left.append(pill, goal);
+
+  const steps = Array.isArray(wf.plan?.steps) ? wf.plan.steps : [];
+  const doneCount = steps.filter(s => s.status === 'done').length;
+  const count = document.createElement('span');
+  count.className = 'workflow-bar-count';
+  count.textContent = steps.length ? `${doneCount}/${steps.length} bước` : '';
+  bar.replaceChildren(left, count);
+}
+
 const STATE_LABELS = {
   sending: 'Đang gửi Muse…',
   generating: 'Muse đang trả lời…',
+  verifying: 'Đang kiểm chứng thay đổi (Verify)…',
+  vm_waking: 'Đang đánh thức Cloud VM Muse…',
+  quota_exceeded: 'Đã chạm hạn mức sử dụng Muse',
   awaiting_approval: 'Chờ bạn duyệt thao tác…',
   executing_tool: 'Đang chạy công cụ…',
   reconnecting: 'Đang nối lại…',
@@ -345,6 +488,11 @@ window.addEventListener('message', event => {
       break;
     case 'restore_prompt':
       if (!$('prompt').value && data.prompt) { $('prompt').value = data.prompt; composer.resizePrompt(); }
+      if (!attachedImages.length && Array.isArray(data.attachedImages) && data.attachedImages.length) {
+        attachedImages = data.attachedImages.slice(0, 4);
+        composer.renderChips();
+        composer.resizePrompt();
+      }
       break;
     case 'context':
       composer.setEditorContext(data);
@@ -363,6 +511,18 @@ window.addEventListener('message', event => {
       if (capped) renderer.setStatus('Tối đa 5 file đính kèm cùng lúc.');
       save();
       composer.renderChips();
+      break;
+    }
+    case 'attached_images': {
+      let capped = false;
+      for (const img of (data.images || [])) {
+        if (!img || !img.data_b64) continue;
+        if (attachedImages.length < 4) attachedImages.push(img);
+        else capped = true;
+      }
+      if (capped) renderer.setStatus('Tối đa 4 ảnh đính kèm cùng lúc.');
+      composer.renderChips();
+      composer.resizePrompt();
       break;
     }
     case 'recovery':
@@ -400,19 +560,32 @@ window.addEventListener('message', event => {
       break;
     case 'backend':
       openingBrowser = false;
-      $('openBrowser').disabled = busy;
+      checkingQuota = false;
+      wakingVm = false;
+      $('openBrowser').disabled = false;
+      $('checkQuota').disabled = busy;
+      $('wakeVm').disabled = busy;
       $('connection').textContent = 'Online';
       $('connDot').classList.add('online');
       if (data.browser && typeof data.browser === 'object') {
         browserConfig = data.browser;
         for (const name of ['url', 'input_selector', 'send_selector', 'response_selector', 'stop_selector']) $(name).value = data.browser[name] || '';
+        if ($('headless')) $('headless').checked = Boolean(data.browser.headless);
       }
+      const headlessNote = data.browser?.headless ? ' (Headless)' : '';
       connectionState = {
         online: true,
-        text: data.browser_open ? 'Đã kết nối · Chromium Muse đang mở' : 'Đã kết nối · Bấm biểu tượng trình duyệt để mở Muse',
+        text: data.browser_open ? `Đã kết nối · Chromium Muse đang mở${headlessNote}` : 'Đã kết nối · Bấm biểu tượng trình duyệt để mở Muse',
       };
       syncEmptyConn();
-      renderer.setStatus(data.browser_open ? 'Chromium đã mở · Sẵn sàng chat.' : 'Backend sẵn sàng · Bấm Mở trình duyệt Muse để đăng nhập.');
+      if (data.quota?.found) {
+        lastQuota = data.quota;
+        renderQuotaBadge(data.quota);
+        saveDebounced();
+      }
+      if (!busy) {
+        renderer.setStatus(data.browser_open ? `Chromium đã mở${headlessNote} · Sẵn sàng chat.` : 'Backend sẵn sàng · Bấm Mở trình duyệt Muse để đăng nhập.');
+      }
       break;
     case 'user': {
       const stepNote = pendingStepContinue ? 'Đã tiếp tục.' : 'Đã bỏ qua.';
@@ -480,6 +653,17 @@ window.addEventListener('message', event => {
       renderer.addStepLimitCard(data);
       renderer.setStatus(data.steps ? `Đã tạm dừng sau ${data.steps} bước.` : 'Đã tạm dừng ở giới hạn bước.');
       break;
+    case 'workflow_state':
+      workflowState = data.workflow || null;
+      renderWorkflowBar(workflowState);
+      saveDebounced();
+      break;
+    case 'workflow_plan':
+      workflowState = data.workflow || workflowState;
+      renderWorkflowBar(workflowState);
+      renderer.addWorkflowPlanCard(data.workflow);
+      renderer.setStatus('Đã tạo kế hoạch. Bấm Duyệt & Thực thi để chạy.');
+      break;
     case 'settings':
       if (typeof data.maxSteps === 'number' && $('max_steps')) {
         $('max_steps').value = String(data.maxSteps);
@@ -488,7 +672,11 @@ window.addEventListener('message', event => {
     case 'error':
       pendingStepContinue = false;
       openingBrowser = false;
-      $('openBrowser').disabled = busy;
+      checkingQuota = false;
+      wakingVm = false;
+      $('openBrowser').disabled = false;
+      $('checkQuota').disabled = busy;
+      $('wakeVm').disabled = busy;
       renderer.addErrorMessage(data.message, data.detail);
       renderer.setStatus('Có lỗi xảy ra.');
       break;
@@ -497,6 +685,8 @@ window.addEventListener('message', event => {
       break;
     case 'done':
       pendingStepContinue = false;
+      checkingQuota = false;
+      wakingVm = false;
       renderer.expirePendingApprovals();
       recoveryAvailable = false;
       $('resume').hidden = true;
@@ -510,6 +700,12 @@ window.addEventListener('message', event => {
       savedMessages = [];
       seenEvents.clear();
       attachedPaths = [];
+      attachedImages = [];
+      workflowState = null;
+      pendingWorkflowRevise = false;
+      renderWorkflowBar(null);
+      sessionUsage = { prompt: 0, completion: 0, total: 0, turns: 0, lastMs: 0 };
+      renderUsageBadge();
       renderer.resetThinking();
       renderer.removeStreaming();
       save();
@@ -520,11 +716,60 @@ window.addEventListener('message', event => {
     case 'probe':
       $('probeResult').textContent = JSON.stringify(data.counts, null, 2) + '\n' + data.message;
       break;
+    case 'telemetry':
+      if (typeof data.est_total_tokens === 'number') {
+        sessionUsage.prompt += Number(data.est_prompt_tokens || 0);
+        sessionUsage.completion += Number(data.est_completion_tokens || 0);
+        sessionUsage.total += Number(data.est_total_tokens || 0);
+        sessionUsage.turns += 1;
+        sessionUsage.lastMs = Number(data.total_ms || 0);
+        renderUsageBadge();
+        saveDebounced();
+      }
+      break;
+    case 'quota': {
+      checkingQuota = false;
+      $('checkQuota').disabled = busy;
+      lastQuota = data?.found ? data : lastQuota;
+      renderQuotaBadge(data);
+      saveDebounced();
+      const lines = [];
+      if (data.plan) lines.push(`Gói: ${data.plan}`);
+      if (typeof data.weekly_used_pct === 'number') lines.push(`Hạn mức tuần: ${data.weekly_used_pct}% đã dùng`);
+      if (data.weekly_reset) lines.push(`Reset: ${data.weekly_reset}`);
+      if (data.extra_left) lines.push(`Token bổ sung: ${data.extra_left}`);
+      $('probeResult').textContent = lines.length ? lines.join('\n') : JSON.stringify(data, null, 2);
+      renderer.setStatus(typeof data.weekly_used_pct === 'number' ? `Hạn mức Muse: ${data.weekly_used_pct}% đã dùng.` : 'Đã đọc hạn mức Muse.');
+      break;
+    }
+    case 'session_check': {
+      wakingVm = false;
+      $('wakeVm').disabled = busy;
+      const vmState = data.vm_state || (data.supported === false ? 'Không hỗ trợ trên URL này' : 'Không rõ');
+      const lines = [
+        `Hỗ trợ: ${data.supported ? 'Có' : 'Không'}`,
+        `Trạng thái: ${data.status || (data.ok ? 'OK' : 'Lỗi')}`,
+        `VM: ${vmState}`,
+        ...(data.wake_requested ? ['Đã gửi lệnh đánh thức Cloud VM.'] : []),
+      ];
+      $('probeResult').textContent = lines.join('\n');
+      let msg;
+      if (data.wake_requested) msg = 'Đã gửi lệnh đánh thức Cloud VM Muse.';
+      else if (data.supported === false) msg = 'URL hiện tại không có /api/session của Muse.';
+      else if (data.ok) msg = `Phiên Muse sẵn sàng (VM: ${vmState}).`;
+      else msg = `Phiên Muse chưa sẵn sàng (${data.status || 'không xác định'}).`;
+      renderer.setStatus(msg);
+      break;
+    }
     case 'update':
       renderUpdateBanner(data);
       break;
     case 'history':
       savedMessages = [];
+      workflowState = data.session?.workflow_state || null;
+      renderWorkflowBar(workflowState);
+      sessionUsage = { prompt: 0, completion: 0, total: 0, turns: 0, lastMs: 0 };
+      renderUsageBadge();
       renderer.resetThinking();
       renderer.removeStreaming();
       $('messages').replaceChildren();
@@ -556,6 +801,11 @@ window.addEventListener('message', event => {
           const cardData = { steps: entry.data.steps, mode: entry.data.mode, message: entry.data.message, resolved: !isLatest };
           savedMessages.push({ kind: 'step_limit', steps: cardData.steps, mode: cardData.mode, text: cardData.message, resolved: cardData.resolved });
           renderer.addStepLimitCard(cardData, false);
+        } else if (entry.role === 'system' && entry.data?.kind === 'workflow_plan') {
+          const wf = entry.data.workflow;
+          const resolved = Boolean(workflowState && workflowState.phase !== 'awaiting_approval' && workflowState.phase !== 'plan');
+          savedMessages.push({ kind: 'workflow_plan', workflow: wf, resolved });
+          renderer.addWorkflowPlanCard(wf, false, { resolved });
         }
       }
       renderer.finalizeThinking();
@@ -571,6 +821,24 @@ if (saved) {
   if (saved.workspace) workspace = saved.workspace;
   if (saved.prompt) $('prompt').value = saved.prompt;
   if (Array.isArray(saved.attachedPaths)) attachedPaths = saved.attachedPaths.slice(0, 5);
+  if (saved.sessionUsage && typeof saved.sessionUsage === 'object') {
+    sessionUsage = {
+      prompt: Number(saved.sessionUsage.prompt || 0),
+      completion: Number(saved.sessionUsage.completion || 0),
+      total: Number(saved.sessionUsage.total || 0),
+      turns: Number(saved.sessionUsage.turns || 0),
+      lastMs: Number(saved.sessionUsage.lastMs || 0),
+    };
+    renderUsageBadge();
+  }
+  if (saved.lastQuota && saved.lastQuota.found) {
+    lastQuota = saved.lastQuota;
+    renderQuotaBadge(lastQuota);
+  }
+  if (saved.workflowState && typeof saved.workflowState === 'object') {
+    workflowState = saved.workflowState;
+    renderWorkflowBar(workflowState);
+  }
   seenEvents = new Set(saved.seen || []);
   if (Array.isArray(saved.messages)) savedMessages = saved.messages.slice(-80);
   for (const item of savedMessages) {
@@ -579,6 +847,7 @@ if (saved) {
     else if (item.kind === 'step') renderer.addStep(item.text, item.status === 'running' ? '' : (item.status || ''), item.detail, { tool: item.tool, callId: item.callId || null, errorMsg: item.errorMsg, thought: item.thought, scroll: false });
     else if (item.kind === 'error') renderer.addErrorMessage(item.text, item.detail, false, item.prompt || null);
     else if (item.kind === 'step_limit') renderer.addStepLimitCard({ steps: item.steps, mode: item.mode, message: item.text, resolved: item.resolved, note: item.note }, false);
+    else if (item.kind === 'workflow_plan') renderer.addWorkflowPlanCard(item.workflow, false, { resolved: item.resolved, note: item.note });
   }
   renderer.finalizeThinking();
   if (savedMessages.length) renderer.scrollBottom(true);

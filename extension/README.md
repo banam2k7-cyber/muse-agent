@@ -2,6 +2,12 @@
 
 Chat trong VS Code, điều phối backend local (Node tích hợp sẵn hoặc FastAPI), điều khiển Muse qua Playwright và lưu lịch sử SQLite — cài 1 file `.vsix` dùng ngay.
 
+## Mới ở 0.5.0
+
+- **Đính kèm ảnh (Multimodal), Headless mode & Local OpenAI API Gateway:** gửi ảnh trong chat, tùy chọn chạy nền Headless và mở `/v1/models`, `/v1/chat/completions` trên cả Node và Python backend.
+- **Agentic Workflow lớp 1 (`Plan → Execute → Verify`):** state machine đồng bộ Node ↔ Python (`workflow.ts`/`workflow.py`), lưu trạng thái vào SQLite, Plan Card và lệnh `/workflow`.
+- **Nâng cấp Harness phiên dài:** Auto-diagnostics sau `write_file`/`edit_file`, `read_file` hỗ trợ `start_line`/`end_line` (giữ nguyên `sha256` toàn file), báo ngữ cảnh khi `edit_file` trượt và Auto-compaction (`<compacted_history>` + `<memory_refresh>` định kỳ mỗi 16 lượt).
+
 ## Mới ở 0.4.3
 
 - Giới hạn bước mặc định theo chế độ: **Chat = 10**, **Edit = 20**, **Agent/Turbo = 30** (tối đa **50 bước**).

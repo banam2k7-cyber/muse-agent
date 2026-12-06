@@ -6,7 +6,7 @@ import { WorkspaceTools, sha256 } from './tools';
 import { request, connectAgent } from './client';
 import { ToolJournal } from './journal';
 import { ensureBackend, readToken } from './backend-launcher';
-import { collectEditorContext } from './editor-context';
+import { collectEditorContext, collectFileDiagnostics } from './editor-context';
 import { isDangerousCommand } from './safety';
 import { ApprovalManager } from './approvals';
 import { normalizeMaxStepsSetting } from './limits';
@@ -175,6 +175,7 @@ export function createTools(root: string, overrides: ToolAdapter = {}) {
       }
       return approvals.confirmCommand(action, danger, Boolean(view), send);
     },
+    getDiagnostics: (target, relPath) => collectFileDiagnostics(root, target, relPath),
     onOutput: text => output.append(text),
     ...overrides,
   });

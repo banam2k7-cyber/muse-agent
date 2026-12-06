@@ -1,4 +1,4 @@
-import type { ToolArgs, ToolAdapter, ToolResult, ToolName } from './types';
+import type { ToolArgs, ToolAdapter, ToolResult, ToolName, DiagnosticItem } from './types';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
@@ -11,6 +11,85 @@ const sha256 = (text: string) => crypto.createHash('sha256').update(text, 'utf8'
 const secretName = (name: string) => /^\.env(?:\.|$)/i.test(name) || /^(?:\.npmrc|\.pypirc|credentials(?:\.json)?|auth-token|id_rsa|id_ed25519)$/i.test(name) || /\.(?:pem|key|p12|pfx)$/i.test(name);
 const inside = (root: string, target: string) => { const rel = path.relative(root, target); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); };
 const cancelled = (signal?: AbortSignal) => { if (signal?.aborted) throw new Error('Tác vụ đã dừng'); };
+const validLine = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1000000;
+const MAX_DIAGNOSTICS = 15;
+
+function splitLines(text: string): string[] {
+  if (text.length === 0) return [];
+  const raw = text.split(/\r?\n/);
+  if (raw.length > 1 && raw[raw.length - 1] === '') raw.pop();
+  return raw;
+}
+
+const squash = (text: string) => text.replace(/\s+/g, ' ').trim();
+const tokens = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}_$]+/u).filter(Boolean));
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const item of a) if (b.has(item)) shared++;
+  return shared / (a.size + b.size - shared);
+}
+
+/** Deterministic closest-match finder used to help the model repair a failed edit_file old_text. */
+export function findNearbyMatch(before: string, oldText: string): { startLine: number; endLine: number; snippet: string } | null {
+  const lines = splitLines(before);
+  const anchors = oldText.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 25);
+  if (!lines.length || !anchors.length) return null;
+  const anchorSet = new Set(anchors);
+  const anchorSquashedSet = new Set(anchors.map(squash));
+  const anchorTokens = anchors.map(tokens);
+  const lineScores = new Float64Array(lines.length);
+  for (let j = 0; j < lines.length; j++) {
+    const t = lines[j].trim();
+    if (!t) continue;
+    if (anchorSet.has(t)) {
+      lineScores[j] = 1;
+      continue;
+    }
+    if (anchorSquashedSet.has(squash(t))) {
+      lineScores[j] = 0.9;
+      continue;
+    }
+    const lt = tokens(t);
+    let maxScore = 0;
+    for (let a = 0; a < anchorTokens.length; a++) {
+      const s = 0.6 * jaccard(lt, anchorTokens[a]);
+      if (s > maxScore) maxScore = s;
+    }
+    if (maxScore >= 0.5) lineScores[j] = maxScore;
+  }
+  const windowSize = Math.max(1, Math.min(oldText.split(/\r?\n/).length, 25));
+  let best = { score: 0, exact: 0, start: -1, end: -1 };
+  for (let i = 0; i < lines.length; i++) {
+    let total = 0, exact = 0, first = -1, last = -1;
+    const limit = Math.min(lines.length, i + windowSize);
+    for (let j = i; j < limit; j++) {
+      const lineScore = lineScores[j];
+      if (lineScore >= 0.5) {
+        total += lineScore;
+        if (lineScore >= 0.9) exact++;
+        if (first === -1) first = j;
+        last = j;
+      }
+    }
+    if (first === -1) continue;
+    const score = total / anchors.length;
+    if (score > best.score || (score === best.score && exact > best.exact)) best = { score, exact, start: first, end: last };
+  }
+  if (best.start === -1 || (best.score < 0.35 && best.exact === 0)) return null;
+  let from = Math.max(0, best.start - 4), to = Math.min(lines.length - 1, best.end + 4);
+  if (to - from + 1 > 25) to = from + 24;
+  const build = () => {
+    const out: string[] = [];
+    for (let i = from; i <= to; i++) out.push(`${i + 1}: ${lines[i]}`);
+    return out.join('\n');
+  };
+  let snippet = build();
+  while (snippet.length > 1500 && to > best.end && to > from) { to--; snippet = build(); }
+  while (snippet.length > 1500 && from < best.start && from < to) { from++; snippet = build(); }
+  if (snippet.length > 1500) snippet = snippet.slice(0, 1500);
+  return { startLine: from + 1, endLine: to + 1, snippet };
+}
 
 export class WorkspaceTools {
   root: string;
@@ -164,8 +243,27 @@ export class WorkspaceTools {
         case 'list_files': return { ok: true, ...await this.list(args.path ?? '.') };
         case 'read_file': {
           const target = await this.resolve(args.path);
-          const content = await this.readText(target);
-          return { ok: true, path: args.path, content, sha256: sha256(content) };
+          for (const key of ['start_line', 'end_line'] as const) {
+            if (args[key] !== undefined && !validLine(args[key])) throw new Error(`${key} cần là số nguyên từ 1 đến 1000000`);
+          }
+          if (args.start_line !== undefined && args.end_line !== undefined && args.end_line < args.start_line) throw new Error('end_line phải lớn hơn hoặc bằng start_line');
+          const fullContent = await this.readText(target);
+          const fullHash = sha256(fullContent);
+          const lines = splitLines(fullContent);
+          const totalLines = lines.length;
+          if (args.start_line === undefined && args.end_line === undefined) {
+            return { ok: true, path: args.path, content: fullContent, sha256: fullHash, total_lines: totalLines };
+          }
+          const start = args.start_line ?? 1;
+          const requestedEnd = args.end_line ?? totalLines;
+          if (totalLines === 0 || start > totalLines) {
+            return { ok: true, path: args.path, content: '', sha256: fullHash, start_line: start, end_line: totalLines, total_lines: totalLines, truncated: totalLines > 0 };
+          }
+          const end = Math.min(totalLines, requestedEnd);
+          return {
+            ok: true, path: args.path, content: lines.slice(start - 1, end).join('\n'), sha256: fullHash,
+            start_line: start, end_line: end, total_lines: totalLines, truncated: start > 1 || end < totalLines,
+          };
         }
         case 'search': {
           if (typeof args.query !== 'string' || !args.query || args.query.length > 200) throw new Error('query cần là chuỗi 1–200 ký tự');
@@ -218,7 +316,7 @@ export class WorkspaceTools {
     expected: string | null,
     verb: 'ghi' | 'sửa',
     signal?: AbortSignal,
-  ): Promise<{ ok: true; sha256: string } | { ok: false; denied: true; error: string }> {
+  ): Promise<{ ok: true; sha256: string; target: string } | { ok: false; denied: true; error: string }> {
     this.adapter.onPhase?.('awaiting_approval');
     if (!this.adapter.confirmWrite || !await this.adapter.confirmWrite({ path: relPath, target, before, after })) {
       cancelled(signal);
@@ -241,7 +339,21 @@ export class WorkspaceTools {
       await fs.writeFile(resolvedTarget, after, { encoding: 'utf8', flag: before === null ? 'wx' : 'w' });
     }
     const actual = await this.readText(resolvedTarget);
-    return { ok: true, sha256: sha256(actual) };
+    return { ok: true, sha256: sha256(actual), target: resolvedTarget };
+  }
+
+  private async collectPostEditDiagnostics(target: string, relPath: string): Promise<DiagnosticItem[]> {
+    if (!this.adapter.getDiagnostics) return [];
+    try {
+      const items = await this.adapter.getDiagnostics(target, relPath);
+      if (!Array.isArray(items)) return [];
+      return items.filter(item => item && typeof item === 'object'
+        && typeof item.path === 'string' && typeof item.line === 'number'
+        && (item.severity === 'error' || item.severity === 'warning')
+        && typeof item.message === 'string' && item.message.trim()).slice(0, MAX_DIAGNOSTICS);
+    } catch {
+      return [];
+    }
   }
 
   async write(args: ToolArgs, signal?: AbortSignal): Promise<ToolResult> {
@@ -255,7 +367,8 @@ export class WorkspaceTools {
     if (args.expected_sha256 !== expected) throw new Error('File đã thay đổi hoặc tồn tại. Đọc lại file để lấy hash mới; chưa ghi gì.');
     const committed = await this.commitWrite(args.path, target, before, args.content, expected, 'ghi', signal);
     if (!committed.ok) return committed;
-    return { ok: true, path: args.path, sha256: committed.sha256, created: before === null };
+    const diagnostics = await this.collectPostEditDiagnostics(committed.target, args.path);
+    return { ok: true, path: args.path, sha256: committed.sha256, created: before === null, ...(diagnostics.length ? { diagnostics, diagnostics_count: diagnostics.length } : {}) };
   }
 
   async edit(args: ToolArgs, signal?: AbortSignal): Promise<ToolResult> {
@@ -280,15 +393,44 @@ export class WorkspaceTools {
       count++;
       cursor = idx + args.old_text.length;
     }
-    if (count === 0) throw new Error('Không tìm thấy đoạn old_text chính xác trong file. Hãy đọc lại file để kiểm tra khoảng trắng và xuống dòng.');
-    if (count > 1 && !args.replace_all) throw new Error(`Đoạn old_text xuất hiện ${count} lần trong file. Hãy cung cấp thêm ngữ cảnh để khớp duy nhất hoặc đặt replace_all: true.`);
+    if (count === 0) {
+      const nearby = findNearbyMatch(before, args.old_text);
+      return {
+        ok: false,
+        error: 'Không tìm thấy đoạn old_text chính xác trong file. Hãy kiểm tra khoảng trắng/xuống dòng hoặc xem ngữ cảnh gần khớp bên dưới.',
+        path: args.path,
+        total_lines: splitLines(before).length,
+        current_sha256: expected,
+        ...(nearby ? { hint_start_line: nearby.startLine, hint_end_line: nearby.endLine, nearby_snippet: nearby.snippet } : {}),
+      };
+    }
+    if (count > 1 && !args.replace_all) {
+      const matchLines: number[] = [];
+      let from = 0, lineNo = 1, seen = 0;
+      while (matchLines.length < 10) {
+        const idx = before.indexOf(args.old_text, from);
+        if (idx === -1) break;
+        for (let k = seen; k < idx; k++) if (before.charCodeAt(k) === 10) lineNo++;
+        seen = idx;
+        matchLines.push(lineNo);
+        from = idx + args.old_text.length;
+      }
+      return {
+        ok: false,
+        error: `Đoạn old_text xuất hiện ${count} lần trong file (dòng: ${matchLines.join(', ')}${count > matchLines.length ? ', ...' : ''}). Hãy cung cấp thêm ngữ cảnh để khớp duy nhất hoặc đặt replace_all: true.`,
+        path: args.path,
+        total_lines: splitLines(before).length,
+        match_lines: matchLines,
+      };
+    }
     const after = args.replace_all
       ? before.split(args.old_text).join(args.new_text)
       : before.slice(0, firstIndex) + args.new_text + before.slice(firstIndex + args.old_text.length);
     if (Buffer.byteLength(after, 'utf8') > MAX_FILE || after.includes('\0')) throw new Error('Nội dung sau khi sửa vượt quá 200KB hoặc không hợp lệ');
     const committed = await this.commitWrite(args.path, target, before, after, expected, 'sửa', signal);
     if (!committed.ok) return committed;
-    return { ok: true, path: args.path, sha256: committed.sha256, replacements: args.replace_all ? count : 1 };
+    const diagnostics = await this.collectPostEditDiagnostics(committed.target, args.path);
+    return { ok: true, path: args.path, sha256: committed.sha256, replacements: args.replace_all ? count : 1, ...(diagnostics.length ? { diagnostics, diagnostics_count: diagnostics.length } : {}) };
   }
 
   async run(args: ToolArgs, signal?: AbortSignal): Promise<ToolResult> {

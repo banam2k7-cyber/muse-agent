@@ -6,15 +6,51 @@
     const r = el.getBoundingClientRect();
     return r.width > 0 || r.height > 0;
   };
+  const now = Date.now();
+  let scrollEl = window.__bridgeScrollEl;
+  if (!scrollEl || !scrollEl.isConnected || scrollEl.scrollHeight <= scrollEl.clientHeight + 60) {
+    scrollEl = null;
+    if (!window.__bridgeScrollCheckedAt || now - window.__bridgeScrollCheckedAt >= 1000) {
+      window.__bridgeScrollCheckedAt = now;
+      const preferred = document.querySelector('main [class*="scroll"], [class*="hatch-chat-scroll"], [class*="chat-scroll"]');
+      if (preferred && preferred.scrollHeight > preferred.clientHeight + 60) {
+        scrollEl = preferred;
+      } else {
+        const candidates = [...document.querySelectorAll('div, main, section')].filter(el => {
+          if (el.scrollHeight <= el.clientHeight + 60) return false;
+          const oy = getComputedStyle(el).overflowY;
+          return oy === 'auto' || oy === 'scroll';
+        });
+        candidates.sort((a, b) => b.scrollHeight - a.scrollHeight);
+        scrollEl = candidates[0] || null;
+      }
+      window.__bridgeScrollEl = scrollEl;
+    }
+  }
+  if (scrollEl && scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight > 40) {
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
   const hasStop = stopSel ? [...document.querySelectorAll(stopSel)].some(isVis) : false;
   const bodies = [...document.querySelectorAll(selector)].filter(e =>
     !e.dataset.bridgeSeen ||
     (e.closest('[data-message-role="assistant"]')?.getAttribute('data-message-id') &&
      e.closest('[data-message-role="assistant"]').getAttribute('data-message-id') !== e.dataset.bridgeSeenId)
   );
+  let pageIssue = '';
+  if (bodies.length === 0) {
+    for (const el of document.querySelectorAll('span, div, p, button')) {
+      if (el.children.length > 0 || !isVis(el)) continue;
+      if (el.closest('pre, code, textarea, [data-hatch-assistant-message-body], [data-message-role="assistant"], [data-message-role="user"]')) continue;
+      const txt = (el.textContent || '').trim();
+      if (!txt || txt.length > 60) continue;
+      if (/^still sending\b/i.test(txt)) { pageIssue = 'still_sending'; break; }
+      if (txt.length <= 40 && /^connecting\.{0,3}$/i.test(txt)) { pageIssue = 'connecting'; break; }
+    }
+  }
   return {
     revision: window.__bridgeRevision,
     hasStop,
+    pageIssue,
     texts: bodies.map(e => {
       const codes = [...e.querySelectorAll('pre code')];
       const wrapper = e.closest('[data-message-role="assistant"]');

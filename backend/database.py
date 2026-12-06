@@ -39,7 +39,7 @@ class Database:
             status TEXT NOT NULL DEFAULT 'prepared', result TEXT);
         """)
         columns = {row['name'] for row in self.conn.execute('PRAGMA table_info(sessions)')}
-        for name, declaration in [('browser_url', 'TEXT'), ('context_cursor', 'INTEGER NOT NULL DEFAULT 0'), ('prompt_mode', 'TEXT')]:
+        for name, declaration in [('browser_url', 'TEXT'), ('context_cursor', 'INTEGER NOT NULL DEFAULT 0'), ('prompt_mode', 'TEXT'), ('workflow_state', 'TEXT')]:
             if name not in columns:
                 self.conn.execute(f'ALTER TABLE sessions ADD COLUMN {name} {declaration}')
         self.conn.commit()
@@ -80,7 +80,28 @@ class Database:
     def get_session(self, session_id: str):
         with self._lock:
             row = self.conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        out = dict(row)
+        raw_wf = out.get("workflow_state")
+        if isinstance(raw_wf, str) and raw_wf.strip():
+            try:
+                out["workflow_state"] = json.loads(raw_wf)
+            except Exception:
+                out["workflow_state"] = None
+        else:
+            out["workflow_state"] = None
+        return out
+
+    def set_workflow_state(self, session_id: str, state: dict | None) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        encoded = json.dumps(state, ensure_ascii=False) if state is not None else None
+        with self._lock:
+            self.conn.execute(
+                "UPDATE sessions SET workflow_state=?, updated_at=? WHERE id=?",
+                (encoded, now, session_id),
+            )
+            self.conn.commit()
 
     def close(self):
         with self._lock:

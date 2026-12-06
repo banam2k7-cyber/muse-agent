@@ -4,16 +4,27 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .attachments import MAX_ATTACHED_IMAGES, MAX_ATTACHMENT_BODY_BYTES, MAX_IMAGE_BYTES
 from .config import BrowserSettings, Settings
 from .database import Database, normalize_workspace
-from .providers import BrowserProvider
+from .openai_gateway import (
+    build_models_response,
+    format_completion_response,
+    format_openai_error,
+    format_stream_chunk,
+    parse_chat_completion_request,
+)
+from .providers import BrowserProvider, DeliveryUnknown
 from .runs import RunManager, TERMINAL
 
 
@@ -21,9 +32,9 @@ def _read_package_version() -> str:
     pkg_path = Path(__file__).resolve().parent.parent / "extension" / "package.json"
     try:
         data = json.loads(pkg_path.read_text("utf-8"))
-        return str(data.get("version") or "0.4.3")
+        return str(data.get("version") or "0.5.0")
     except Exception:
-        return "0.4.3"
+        return "0.5.0"
 
 
 class SelectionContext(BaseModel):
@@ -49,6 +60,14 @@ class AttachedFile(BaseModel):
     content: str = Field(max_length=24000)
 
 
+class AttachedImage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[a-f0-9]{16,64}$")
+    name: str = Field(min_length=1, max_length=120)
+    mime: Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
+    size: int | None = Field(default=None, ge=1, le=MAX_IMAGE_BYTES)
+
+
 DEFAULT_MAX_STEPS_BY_MODE: dict[str, int] = {"chat": 10, "edit": 20, "agent": 30}
 MAX_STEPS_CAP = 50
 
@@ -60,12 +79,14 @@ class StartMessage(BaseModel):
     workspace: str = Field(min_length=1, max_length=2000)
     provider: Literal["demo", "browser"] = "demo"
     mode: Literal["chat", "edit", "agent"] = "agent"
+    workflow: Literal["plan", "execute"] | None = None
     environment: str | None = Field(default=None, max_length=120)
     session_id: str | None = Field(default=None, max_length=100)
     active_file: str | None = Field(default=None, max_length=2000)
     selection: SelectionContext | None = None
     diagnostics: list[DiagnosticItem] | None = Field(default=None, max_length=30)
     attached_files: list[AttachedFile] | None = Field(default=None, max_length=5)
+    attached_images: list[AttachedImage] | None = Field(default=None, max_length=MAX_ATTACHED_IMAGES)
     workspace_files: list[Annotated[str, Field(max_length=500)]] | None = Field(default=None, max_length=80)
     project_instructions: str | None = Field(default=None, max_length=4500)
     max_steps: int | None = Field(default=None, ge=1, le=MAX_STEPS_CAP)
@@ -89,6 +110,7 @@ def create_app(settings: Settings | None = None, provider_override=None):
 
     @asynccontextmanager
     async def lifespan(app):
+        browser.attachments.sweep_expired()
         yield
         await manager.close()
         await browser.close()
@@ -140,7 +162,7 @@ def create_app(settings: Settings | None = None, provider_override=None):
 
     @app.get("/api/status", dependencies=[Depends(auth)])
     async def status():
-        return {"ok": True, "protocol_version": 2, "demo_languages": ['python', 'typescript', 'javascript'], "browser": settings.browser.model_dump(), "browser_open": browser.context is not None, "browser_busy": browser.busy}
+        return {"ok": True, "protocol_version": 2, "demo_languages": ['python', 'typescript', 'javascript'], "browser": settings.browser.model_dump(), "browser_open": browser.context is not None, "browser_busy": browser.busy, "quota": browser.last_quota, "session_info": browser.session_info}
 
     @app.put("/api/browser/config", dependencies=[Depends(auth)])
     async def config(body: BrowserSettings):
@@ -153,6 +175,13 @@ def create_app(settings: Settings | None = None, provider_override=None):
     @app.post("/api/browser/open", dependencies=[Depends(auth)])
     async def open_browser():
         if browser.busy:
+            if browser.page and not browser.page.is_closed():
+                try:
+                    return await browser.focus()
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                except Exception as exc:
+                    raise HTTPException(502, f"Không đưa được cửa sổ Muse lên trên: {exc}") from exc
             raise HTTPException(409, "Browser đang chạy tác vụ")
         try:
             return await browser.open()
@@ -172,6 +201,45 @@ def create_app(settings: Settings | None = None, provider_override=None):
         except Exception as exc:
             raise HTTPException(502, f"Lỗi kiểm tra selector Muse: {exc}") from exc
 
+    @app.post("/api/browser/quota", dependencies=[Depends(auth)])
+    async def quota():
+        if browser.busy:
+            raise HTTPException(409, "Không kiểm tra hạn mức trong lúc agent đang chạy")
+        try:
+            return await browser.read_quota()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"Lỗi đọc hạn mức Muse: {exc}") from exc
+
+    @app.post("/api/browser/wake", dependencies=[Depends(auth)])
+    async def wake():
+        if browser.busy:
+            raise HTTPException(409, "Browser đang chạy tác vụ")
+        try:
+            return await browser.wake_session()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"Lỗi kiểm tra phiên Muse: {exc}") from exc
+
+    @app.post("/api/attachments", dependencies=[Depends(auth)])
+    async def stage_attachments(request: Request):
+        raw = await request.body()
+        if len(raw) > MAX_ATTACHMENT_BODY_BYTES:
+            raise HTTPException(413, "Yêu cầu đính kèm ảnh quá lớn")
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception as exc:
+            raise HTTPException(400, "JSON không hợp lệ") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Yêu cầu đính kèm ảnh không hợp lệ")
+        try:
+            attachments = browser.attachments.stage_batch(body.get("images"))
+            return {"ok": True, "attachments": attachments}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.get("/api/sessions", dependencies=[Depends(auth)])
     async def sessions(workspace: str):
         return db.sessions(workspace)
@@ -182,6 +250,137 @@ def create_app(settings: Settings | None = None, provider_override=None):
         if not session or normalize_workspace(session["workspace"]) != normalize_workspace(workspace):
             raise HTTPException(404, "Không tìm thấy phiên trong workspace này")
         return {"session": session, "events": db.history(session_id)}
+
+    @app.get("/v1/models", dependencies=[Depends(auth)])
+    async def openai_models():
+        return build_models_response()
+
+    @app.post("/v1/chat/completions", dependencies=[Depends(auth)])
+    async def openai_chat_completions(request: Request):
+        raw = await request.body()
+        if len(raw) > MAX_ATTACHMENT_BODY_BYTES:
+            return JSONResponse(status_code=413, content=format_openai_error("Yêu cầu quá lớn", "invalid_request_error"))
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            return JSONResponse(status_code=400, content=format_openai_error("JSON không hợp lệ", "invalid_request_error"))
+        try:
+            parsed = parse_chat_completion_request(body)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content=format_openai_error(str(exc), "invalid_request_error"))
+
+        chat_provider = provider_override if (provider_override is not None and hasattr(provider_override, "chat_complete")) else browser
+        if chat_provider is browser and browser.busy:
+            return JSONResponse(
+                status_code=409,
+                content=format_openai_error("Browser đang chạy tác vụ khác; vui lòng thử lại sau.", "server_error", "browser_busy"),
+            )
+
+        req_dir, attachment_paths = browser.attachments.stage_temp_dir(parsed.decoded_images)
+        completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
+        created = int(time.time())
+
+        if not parsed.stream:
+            try:
+                result = await chat_provider.chat_complete(parsed.prompt, attachment_paths=attachment_paths)
+                return format_completion_response(
+                    completion_id=completion_id,
+                    created=created,
+                    model=parsed.model,
+                    content=result["text"],
+                    usage={
+                        "prompt_tokens": result["prompt_tokens"],
+                        "completion_tokens": result["completion_tokens"],
+                        "total_tokens": result["total_tokens"],
+                    },
+                )
+            except DeliveryUnknown as exc:
+                return JSONResponse(status_code=502, content=format_openai_error(str(exc), "server_error"))
+            except ValueError as exc:
+                return JSONResponse(status_code=400, content=format_openai_error(str(exc), "invalid_request_error"))
+            except Exception as exc:
+                return JSONResponse(status_code=502, content=format_openai_error(str(exc), "server_error"))
+            finally:
+                if req_dir:
+                    shutil.rmtree(req_dir, ignore_errors=True)
+
+        queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+
+        async def run_stream():
+            try:
+                def on_delta(chunk: str):
+                    if chunk:
+                        queue.put_nowait(("delta", chunk))
+
+                result = await chat_provider.chat_complete(
+                    parsed.prompt,
+                    attachment_paths=attachment_paths,
+                    on_delta=on_delta,
+                )
+                queue.put_nowait(("done", result))
+            except Exception as exc:
+                queue.put_nowait(("error", str(exc)))
+
+        task = asyncio.create_task(run_stream())
+
+        async def event_stream():
+            try:
+                yield format_stream_chunk(
+                    completion_id=completion_id,
+                    created=created,
+                    model=parsed.model,
+                    delta={"role": "assistant", "content": ""},
+                    finish_reason=None,
+                )
+                while True:
+                    kind, payload = await queue.get()
+                    if kind == "delta":
+                        yield format_stream_chunk(
+                            completion_id=completion_id,
+                            created=created,
+                            model=parsed.model,
+                            delta={"content": payload},
+                            finish_reason=None,
+                        )
+                    elif kind == "done":
+                        result = payload
+                        yield format_stream_chunk(
+                            completion_id=completion_id,
+                            created=created,
+                            model=parsed.model,
+                            delta={},
+                            finish_reason="stop",
+                        )
+                        if parsed.include_usage:
+                            yield format_stream_chunk(
+                                completion_id=completion_id,
+                                created=created,
+                                model=parsed.model,
+                                usage={
+                                    "prompt_tokens": result["prompt_tokens"],
+                                    "completion_tokens": result["completion_tokens"],
+                                    "total_tokens": result["total_tokens"],
+                                },
+                            )
+                        yield "data: [DONE]\n\n"
+                        break
+                    elif kind == "error":
+                        yield f"data: {json.dumps(format_openai_error(str(payload), 'server_error'), ensure_ascii=False)}\n\n"
+                        yield "data: [DONE]\n\n"
+                        break
+            finally:
+                if not task.done():
+                    task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
+                if req_dir:
+                    shutil.rmtree(req_dir, ignore_errors=True)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/admin/shutdown", dependencies=[Depends(auth)])
     async def shutdown():

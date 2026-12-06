@@ -5,10 +5,23 @@
     edit: { label: 'Edit', title: 'Edit: Đọc và sửa file theo diff, không chạy lệnh terminal' },
     agent: { label: 'Agent', title: 'Agent: Đầy đủ quyền đọc, sửa file và chạy lệnh terminal (hỏi duyệt từng bước)' },
     turbo: { label: 'Turbo', title: 'Turbo: Tự động duyệt sửa file và chạy lệnh an toàn liên tục đến khi hoàn thành' },
+    workflow: { label: 'Workflow', title: 'Workflow: Lập kế hoạch (Plan) → Duyệt → Thực thi (Execute) → Kiểm chứng (Verify)' },
   };
 
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
   function createComposer(ctx) {
-    const { $, makeSvg, getBusy, setBusy, getMode, setModeState, getAttachedPaths, setAttachedPaths, save, saveDebounced, saveDraft, post, setStatus, setLastPrompt, expirePendingApprovals } = ctx;
+    const {
+      $, makeSvg, getBusy, setBusy, getMode, setModeState,
+      getAttachedPaths, setAttachedPaths, getAttachedImages, setAttachedImages,
+      consumeWorkflowRevise,
+      save, saveDebounced, saveDraft, post, setStatus, setLastPrompt, expirePendingApprovals,
+    } = ctx;
     let editorContext = { activeFile: null, selection: null, diagnosticsCount: 0 };
     let dismissed = { selection: false, diagnostics: false };
     let workspaceFiles = [];
@@ -20,9 +33,10 @@
     function renderChips() {
       const container = $('chips');
       container.replaceChildren();
-      const addChip = (text, cls, onRemove) => {
+      const addChip = (text, cls, onRemove, prefixIcon = null) => {
         const chip = document.createElement('span');
         chip.className = 'chip ' + cls;
+        if (prefixIcon) chip.append(prefixIcon);
         const label = document.createElement('span');
         label.className = 'chip-label';
         label.textContent = text;
@@ -50,6 +64,22 @@
           save();
           renderChips();
         });
+      }
+      const imgs = getAttachedImages ? getAttachedImages() : [];
+      imgs.forEach((img, idx) => {
+        const icon = makeSvg(11, [
+          { d: 'M2 3h12v10H2z' },
+          { d: 'M2.5 11.2 6 8l2.5 2.4 2-1.8 3 2.6' },
+        ]);
+        addChip(`${img.name} (${formatBytes(img.size)})`, 'img', () => {
+          const next = getAttachedImages().filter((_, i) => i !== idx);
+          setAttachedImages(next);
+          renderChips();
+          resizePrompt();
+        }, icon);
+      });
+      if ($('send')) {
+        $('send').disabled = getBusy() || (!$('prompt').value.trim() && !imgs.length);
       }
     }
 
@@ -165,7 +195,8 @@
       const box = $('prompt');
       box.style.height = 'auto';
       box.style.height = Math.min(box.scrollHeight, 160) + 'px';
-      $('send').disabled = getBusy() || !box.value.trim();
+      const hasImages = getAttachedImages ? getAttachedImages().length > 0 : false;
+      $('send').disabled = getBusy() || (!box.value.trim() && !hasImages);
     }
 
     function closeModeMenu() {
@@ -174,7 +205,7 @@
     }
 
     function setMode(next, { persist = true } = {}) {
-      const validMode = ['chat', 'edit', 'agent', 'turbo'].includes(next) ? next : 'agent';
+      const validMode = ['chat', 'edit', 'agent', 'turbo', 'workflow'].includes(next) ? next : 'agent';
       setModeState(validMode);
       document.body.dataset.mode = validMode;
       const meta = MODE_META[validMode];
@@ -193,23 +224,33 @@
     }
 
     function start() {
-      const text = $('prompt').value.trim();
-      if (getBusy() || !text) return;
+      const rawText = $('prompt').value.trim();
+      const images = getAttachedImages ? getAttachedImages() : [];
+      if (getBusy() || (!rawText && !images.length)) return;
+      const text = rawText || 'Hãy phân tích hình ảnh đính kèm.';
       const currentMode = getMode();
+      const isRevise = Boolean(consumeWorkflowRevise?.());
+      const isWorkflow = currentMode === 'workflow' || isRevise || /^\/workflow\b/i.test(text);
+      const effectiveMode = currentMode === 'edit' ? 'edit' : (currentMode === 'chat' ? 'chat' : 'agent');
       setLastPrompt(text);
       closeMention();
       post('start', {
         prompt: text,
         provider: 'browser',
-        mode: currentMode === 'turbo' ? 'agent' : currentMode,
-        autoApprove: currentMode === 'turbo',
+        mode: isWorkflow ? (currentMode === 'edit' ? 'edit' : 'agent') : (currentMode === 'turbo' ? 'agent' : effectiveMode),
+        autoApprove: !isWorkflow && currentMode === 'turbo',
+        ...(isWorkflow ? { workflow: 'plan' } : {}),
         includeSelection: !dismissed.selection,
         includeDiagnostics: !dismissed.diagnostics,
         attachedPaths: getAttachedPaths().slice(0, 5),
+        ...(images.length ? { attachedImages: images.slice(0, 4).map(({ name, mime, size, data_b64 }) => ({ name, mime, size, data_b64 })) } : {}),
       });
+      if (setAttachedImages) setAttachedImages([]);
       $('prompt').value = '';
+      renderChips();
       resizePrompt();
-      if (currentMode === 'turbo') setStatus('Đang chạy (Turbo · tự duyệt)…');
+      if (isWorkflow) setStatus('Đang lập kế hoạch (Plan)…');
+      else if (currentMode === 'turbo') setStatus('Đang chạy (Turbo · tự duyệt)…');
       setBusy(true);
     }
 
@@ -281,7 +322,44 @@
     }
 
     $('attach').addEventListener('click', () => post('pickFiles'));
+    if ($('attachImage')) $('attachImage').addEventListener('click', () => post('pickImages'));
     $('send').addEventListener('click', start);
+    $('prompt').addEventListener('paste', event => {
+      if (getBusy() || !getAttachedImages || !setAttachedImages) return;
+      const items = [...(event.clipboardData?.items || [])];
+      const allowed = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+      const imgItems = items.filter(it => it.kind === 'file' && allowed.has((it.type || '').toLowerCase()));
+      if (!imgItems.length) return;
+      const hasPlainText = Boolean(event.clipboardData?.getData('text/plain'));
+      if (!hasPlainText) event.preventDefault();
+      for (const item of imgItems) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        if (file.size > 5 * 1024 * 1024) {
+          setStatus('Ảnh dán vượt quá giới hạn 5 MB.');
+          continue;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const cur = getAttachedImages();
+          if (cur.length >= 4) {
+            setStatus('Tối đa 4 ảnh đính kèm mỗi lượt.');
+            return;
+          }
+          const result = String(reader.result || '');
+          const comma = result.indexOf(',');
+          const b64 = comma >= 0 ? result.slice(comma + 1) : result;
+          const mime = (file.type || item.type || 'image/png').toLowerCase();
+          const ext = mime === 'image/jpeg' ? '.jpg' : mime === 'image/webp' ? '.webp' : mime === 'image/gif' ? '.gif' : '.png';
+          const name = file.name && file.name !== 'image.png' ? file.name : `pasted-${cur.length + 1}${ext}`;
+          setAttachedImages([...cur, { name: name.slice(0, 120), mime, size: file.size, data_b64: b64 }]);
+          renderChips();
+          resizePrompt();
+          setStatus(`Đã đính kèm ảnh ${name}.`);
+        };
+        reader.readAsDataURL(file);
+      }
+    });
     $('prompt').addEventListener('input', () => { resizePrompt(); saveDebounced(); saveDraft(); checkMention(); });
     $('prompt').addEventListener('keydown', event => {
       if (!$('mentionMenu').hidden && mentionMatches.length) {

@@ -49,10 +49,26 @@ function assertRelativePath(value: unknown, field: string): string {
 export function validateToolArgs(tool: string, rawArgs: unknown): Record<string, unknown> {
   const args = ensurePlainObject(rawArgs ?? {}, 'args');
   switch (tool) {
-    case 'list_files':
-    case 'read_file': {
+    case 'list_files': {
       checkAllowedKeys(args, ['path'], tool);
       return { path: assertRelativePath(args.path, 'path') };
+    }
+    case 'read_file': {
+      checkAllowedKeys(args, ['path', 'start_line', 'end_line'], tool);
+      const result: Record<string, unknown> = { path: assertRelativePath(args.path, 'path') };
+      for (const key of ['start_line', 'end_line'] as const) {
+        const v = args[key];
+        if (v === undefined) continue;
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 1000000) {
+          throw new Error(`${key} phải là số nguyên 1–1000000`);
+        }
+        result[key] = v;
+      }
+      if (result.start_line !== undefined && result.end_line !== undefined
+          && (result.end_line as number) < (result.start_line as number)) {
+        throw new Error('end_line phải lớn hơn hoặc bằng start_line');
+      }
+      return result;
     }
     case 'search': {
       checkAllowedKeys(args, ['path', 'query'], tool);
@@ -284,6 +300,9 @@ function parseMuseActionBody(body: string): Record<string, unknown> {
       if (val.toLowerCase() === 'true') args[key] = true;
       else if (val.toLowerCase() === 'false') args[key] = false;
       else throw new Error('replace_all phải là true hoặc false');
+    } else if (key === 'start_line' || key === 'end_line') {
+      if (!/^-?\d+$/.test(val)) throw new Error(`${key} phải là số nguyên`);
+      args[key] = Number(val);
     } else if (key === 'timeout_seconds') {
       if (!/^-?\d+$/.test(val)) throw new Error('timeout_seconds phải là số nguyên');
       args[key] = Number(val);
@@ -407,7 +426,7 @@ END_ARG
 \`\`\`\``;
 
 const TOOLS_READ = `- list_files: {"path":"."}
-- read_file: {"path":"relative/path"} -> returns content + sha256 (max 200KB)
+- read_file: {"path":"relative/path", "start_line":1, "end_line":200} -> returns content + sha256 + total_lines (start_line/end_line optional, 1-based inclusive; max 200KB)
 - search: {"query":"literal text", "path":"."}`;
 
 const TOOLS_WRITE = `- edit_file: {"path":"relative/path", "old_text":"exact unique snippet", "new_text":"replacement", "expected_sha256":"latest sha256", "replace_all":false} (prefer over write_file for existing files)
@@ -465,7 +484,7 @@ Examples:
 - Read before edit: never guess file content — locate with search and read with read_file before calling edit_file/write_file.
 - Scope discipline: change only what the request requires; never refactor unrelated files.
 - Ambiguity: only ask 1 short clarifying question (with a recommended default) via final if >=2 conflicting major interpretations cannot be deduced from the codebase; otherwise inspect and execute directly.
-- Error recovery: on sha256 mismatch or old_text not found, call read_file to refresh before retrying; never repeat the same failing tool call more than 2 times — switch approach or report clearly.
+- Error recovery: on sha256 mismatch or old_text not found, use the returned nearby context or call read_file (optionally with start_line/end_line) to refresh before retrying; never repeat the same failing tool call more than 2 times — switch approach or report clearly.
 ${verifyRule}
 </workflow>`;
   }
@@ -488,6 +507,13 @@ export function buildModeUpgradePrompt(prevMode: string, nextMode: string): stri
   if (prevRank < MODE_RANK.edit) {
     parts.push('New tools unlocked (ALWAYS call edit_file/write_file individually via "type":"tool"; "type":"tools" only accepts list_files/read_file/search):\n' + TOOLS_WRITE);
     parts.push('Protocol reminder: end every turn with ONE fenced ```json block (or ````muse_action for large edits) containing protocol_version:2 and the current request_id:\n' + MUSE_ACTION_SPEC);
+    parts.push(
+      'When the task is complete (or no more tools are needed), finish IMMEDIATELY by returning ONE fenced ```json block with "type":"final":\n'
+      + '```json\n'
+      + '{"protocol_version":2,"request_id":"<id>","type":"final","message":"Tóm tắt kết quả bằng tiếng Việt"}\n'
+      + '```\n'
+      + 'Do NOT repeat redundant read_file/search/list_files calls once the edit is verified.',
+    );
   }
   if (nextRank >= MODE_RANK.agent && prevRank < MODE_RANK.agent) {
     parts.push('Terminal tool unlocked (ALWAYS call run_command individually via "type":"tool", NEVER inside "type":"tools"):\n' + TOOLS_EXEC);
